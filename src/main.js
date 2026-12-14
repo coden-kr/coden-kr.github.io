@@ -904,10 +904,10 @@ async function boot() {
 }
 
 // ---------------------------------------------------------------------------
-// 로그인 유지: 3시간 동안 사용하지 않으면 로그아웃합니다.
+// 로그인 유지: 2일 동안 사용하지 않으면 로그아웃합니다.
 // 세션 자체는 localStorage에 저장되어 탭·브라우저를 닫았다 열어도 남습니다.
 // ---------------------------------------------------------------------------
-const IDLE_LIMIT_MS = 3 * 60 * 60 * 1000;
+const IDLE_LIMIT_MS = 2 * 24 * 60 * 60 * 1000;
 const ACTIVITY_KEY = 'coden-kr-last-activity';
 let lastMarked = 0;
 
@@ -956,7 +956,7 @@ async function idleSignOut() {
     console.error(error);
   }
   await applySession(null);
-  showToast('3시간 동안 사용하지 않아 로그아웃되었습니다.');
+  showToast('2일 동안 사용하지 않아 로그아웃되었습니다.');
 }
 
 async function checkIdle() {
