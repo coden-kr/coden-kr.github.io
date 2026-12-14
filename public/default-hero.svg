@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" role="img" aria-label="서재 그림">
+  <rect width="1200" height="640" fill="#e7dcc8"/>
+  <rect x="0" y="430" width="1200" height="210" fill="#d9cbb3"/>
+  <rect x="90" y="70" width="460" height="300" rx="8" fill="#c5d4cf"/>
+  <rect x="110" y="90" width="200" height="260" fill="#8aa399"/>
+  <rect x="330" y="90" width="200" height="260" fill="#6e8f86"/>
+  <rect x="200" y="200" width="70" height="90" fill="#f4efe4" opacity="0.35"/>
+  <rect x="640" y="250" width="420" height="18" rx="4" fill="#9e2b2b"/>
+  <rect x="640" y="290" width="360" height="12" rx="4" fill="#221e1a" opacity="0.35"/>
+  <rect x="640" y="318" width="300" height="12" rx="4" fill="#221e1a" opacity="0.2"/>
+  <rect x="80" y="400" width="1040" height="16" fill="#221e1a"/>
+  <rect x="140" y="416" width="28" height="150" fill="#5c4636"/>
+  <rect x="980" y="416" width="28" height="150" fill="#5c4636"/>
+  <circle cx="180" cy="150" r="46" fill="#c4a46a" opacity="0.85"/>
+</svg>

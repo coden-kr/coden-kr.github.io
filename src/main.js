@@ -1,0 +1,675 @@
+import './styles.css';
+import * as api from './api.js';
+import { buildPreview } from './preview.js';
+import {
+  blankRoute,
+  boardHash,
+  canBrowse,
+  canonicalYoutube,
+  configured,
+  humanError,
+  loginIdToEmail,
+  parseRoute,
+} from './util.js';
+import { compressImage } from './image.js';
+import { renderApp } from './views.js';
+
+const state = {
+  configured: false,
+  preview: false,
+  session: null,
+  profile: null,
+  boards: [],
+  settings: null,
+  heroSrc: '/default-hero.svg',
+  route: blankRoute(),
+  pageData: null,
+  toast: '',
+  drawer: false,
+  editor: { existing: [], removed: new Set(), files: [] },
+};
+
+let appliedUserId;
+let renderSeq = 0;
+let toastTimer = 0;
+let nickTimer = 0;
+
+function showToast(message) {
+  state.toast = message || '';
+  const el = document.querySelector('.toast');
+  if (el) {
+    el.hidden = !state.toast;
+    el.textContent = state.toast;
+  }
+  clearTimeout(toastTimer);
+  if (state.toast) {
+    toastTimer = setTimeout(() => {
+      state.toast = '';
+      const live = document.querySelector('.toast');
+      if (live) live.hidden = true;
+    }, 3800);
+  }
+}
+
+function syncDrawer() {
+  document.body.classList.toggle('drawer-open', state.drawer);
+  document.body.classList.toggle('is-loading', state.loading);
+  const sidebar = document.querySelector('.sidebar');
+  if (!sidebar) return;
+  const desktop = window.matchMedia('(min-width: 960px)').matches;
+  if (desktop || state.drawer) {
+    sidebar.removeAttribute('aria-hidden');
+    sidebar.removeAttribute('inert');
+  } else {
+    sidebar.setAttribute('aria-hidden', 'true');
+    sidebar.setAttribute('inert', '');
+  }
+}
+
+function paint() {
+  const title = state.settings?.title || '경훈의 서재';
+  const page = state.route.name;
+  document.title = page === 'home' ? title : `${title}`;
+  document.getElementById('app').innerHTML = renderApp(state);
+  syncDrawer();
+}
+
+function go(hash) {
+  const next = hash.startsWith('#') ? hash : `#${hash}`;
+  if (location.hash === next || (next === '#/' && (location.hash === '' || location.hash === '#'))) return false;
+  location.hash = next;
+  return true;
+}
+
+function resetEditor() {
+  for (const file of state.editor.files) {
+    if (file.previewUrl) URL.revokeObjectURL(file.previewUrl);
+  }
+  state.editor = { existing: [], removed: new Set(), files: [] };
+}
+
+async function loadRoute(route) {
+  if (route.name === 'home' || route.name === 'login' || route.name === 'signup' || route.name === 'me' || route.name === 'boards') {
+    return null;
+  }
+  if (route.name === 'board') {
+    const board = state.boards.find((item) => item.id === route.boardId);
+    if (!board) return { missing: true };
+    const page = await api.fetchBoardPage(board.id, route.page, 15, route.categoryId);
+    return { board, ...page, pageSize: 15 };
+  }
+  if (route.name === 'post') {
+    const post = await api.fetchPost(route.postId);
+    if (!post) return { missing: true };
+    let viewCount = post.view_count;
+    try {
+      viewCount = await api.incrementView(post.id);
+    } catch (error) {
+      console.error(error);
+    }
+    const [comments, images] = await Promise.all([
+      api.fetchComments(post.id),
+      api.signImages(post.images),
+    ]);
+    return { post: { ...post, view_count: viewCount, images }, comments };
+  }
+  if (route.name === 'write' || route.name === 'edit') {
+    resetEditor();
+    if (route.name === 'write') return { post: null };
+    const post = await api.fetchPost(route.postId);
+    if (!post) return { missing: true };
+    if (state.profile.role !== 'admin' && post.author_id !== state.profile.id) return { missing: true };
+    const images = await api.signImages(post.images);
+    state.editor.existing = images;
+    return { post: { ...post, images } };
+  }
+  if (route.name === 'admin') {
+    if (route.adminSection === 'usage') return { usage: await api.fetchUsage() };
+    if (route.adminSection === 'members' || !route.adminSection) return { members: await api.fetchMembers() };
+    return null;
+  }
+  return null;
+}
+
+function guard(route) {
+  const loggedIn = Boolean(state.profile);
+  const browse = canBrowse(state.profile);
+  if ((route.name === 'login' || route.name === 'signup') && loggedIn) return '#/';
+  if (['write', 'edit', 'me', 'admin'].includes(route.name) && !loggedIn) return '#/login';
+  if (['board', 'boards', 'post', 'write', 'edit'].includes(route.name) && !browse) return '#/';
+  if (route.name === 'admin' && state.profile?.role !== 'admin') return '#/';
+  return '';
+}
+
+async function renderRoute() {
+  const seq = ++renderSeq;
+  if (import.meta.env.DEV && (location.hash || '').startsWith('#/preview')) {
+    const route = parseRoute(location.hash);
+    const preview = buildPreview(route.previewName);
+    Object.assign(state, preview.state);
+    state.route = preview.route;
+    state.pageData = preview.pageData;
+    state.heroSrc = '/default-hero.svg';
+    state.loading = false;
+    if (seq !== renderSeq) return;
+    paint();
+    return;
+  }
+  state.preview = false;
+  const route = parseRoute(location.hash);
+  const redirect = guard(route);
+  if (redirect) {
+    if (route.name === 'admin' && state.profile && state.profile.role !== 'admin') {
+      showToast('관리자만 들어갈 수 있습니다.');
+    } else if (redirect === '#/' && !canBrowse(state.profile) && route.name !== 'home') {
+      showToast(state.profile ? '승인된 회원만 게시판을 볼 수 있습니다.' : '로그인이 필요합니다.');
+    }
+    if (go(redirect)) return;
+  }
+  state.route = route;
+  state.loading = true;
+  document.body.classList.add('is-loading');
+  try {
+    const pageData = state.configured ? await loadRoute(route) : null;
+    if (seq !== renderSeq) return;
+    state.pageData = pageData;
+  } catch (error) {
+    console.error(error);
+    if (seq !== renderSeq) return;
+    state.pageData = { error: humanError(error) };
+  } finally {
+    state.loading = false;
+  }
+  if (seq !== renderSeq) return;
+  paint();
+}
+
+async function refreshShell() {
+  if (!state.configured || state.preview) return;
+  state.settings = await api.fetchSettings().catch(() => state.settings);
+  state.heroSrc = api.heroUrl(state.settings?.hero_image_path);
+  if (state.profile) state.profile = await api.fetchProfile();
+  state.boards = canBrowse(state.profile) ? await api.fetchBoards() : [];
+}
+
+async function applySession(session) {
+  const nextId = session?.user?.id || null;
+  if (nextId === appliedUserId && state.profile) return;
+  appliedUserId = nextId;
+  state.session = session;
+  state.profile = null;
+  state.boards = [];
+  if (session && state.configured) {
+    state.profile = await api.fetchProfile();
+    if (canBrowse(state.profile)) state.boards = await api.fetchBoards();
+  }
+  await renderRoute();
+}
+
+function paintNewPreviews() {
+  const box = document.getElementById('new-previews');
+  if (!box) return;
+  box.innerHTML = state.editor.files
+    .map(
+      (file, index) => `
+        <li>
+          <img src="${file.previewUrl}" alt="">
+          <button type="button" data-action="drop-new" data-index="${index}">빼기</button>
+        </li>`,
+    )
+    .join('');
+}
+
+function keptImageCount() {
+  return state.editor.existing.filter((image) => !state.editor.removed.has(image.id)).length + state.editor.files.length;
+}
+
+function fillCategories(boardId) {
+  const select = document.querySelector('#editor-form select[name="category_id"]');
+  if (!select) return;
+  const board = state.boards.find((item) => item.id === boardId);
+  const current = select.value;
+  select.replaceChildren();
+  const empty = document.createElement('option');
+  empty.value = '';
+  empty.textContent = '분류 없음';
+  select.append(empty);
+  for (const category of board?.categories || []) {
+    const option = document.createElement('option');
+    option.value = category.id;
+    option.textContent = category.name;
+    select.append(option);
+  }
+  if ((board?.categories || []).some((category) => category.id === current)) select.value = current;
+}
+
+async function saveEditor(form) {
+  const data = new FormData(form);
+  const fields = {
+    board_id: data.get('board_id'),
+    category_id: data.get('category_id') || null,
+    title: String(data.get('title') || '').trim(),
+    body: String(data.get('body') || ''),
+    youtube_url: canonicalYoutube(data.get('youtube')),
+  };
+  if (!fields.title) throw new Error('제목을 입력해 주세요.');
+  if (state.profile.role === 'admin') {
+    fields.notice_type = data.get('notice_type') || null;
+  }
+  const editing = form.dataset.id;
+  let postId = editing;
+  if (editing) {
+    await api.updatePost(editing, fields);
+  } else {
+    fields.author_id = state.profile.id;
+    const created = await api.createPost(fields);
+    postId = created.id;
+  }
+  try {
+    for (const image of state.editor.existing) {
+      if (state.editor.removed.has(image.id)) await api.deletePostImage(image);
+    }
+    let order = state.editor.existing.filter((image) => !state.editor.removed.has(image.id)).length;
+    for (const file of state.editor.files) {
+      const compressed = file.compressed || (await compressImage(file));
+      await api.uploadPostImage(postId, compressed, order);
+      order += 1;
+    }
+  } catch (error) {
+    if (!editing && postId) go(`#/edit/${postId}`);
+    throw error;
+  }
+  resetEditor();
+  go(`#/post/${postId}`);
+  showToast('저장했습니다.');
+}
+
+async function handleSubmit(form) {
+  if (form.dataset.busy === '1') return;
+  form.dataset.busy = '1';
+  const button = form.querySelector('[type="submit"]');
+  if (button) button.disabled = true;
+  try {
+    const kind = form.dataset.form;
+    const data = new FormData(form);
+    if (kind === 'login') {
+      await api.signIn(loginIdToEmail(data.get('login')), String(data.get('password') || ''));
+      showToast('로그인했습니다.');
+      return;
+    }
+    if (kind === 'signup') {
+      const password = String(data.get('password') || '');
+      if (password.length < 8) throw new Error('비밀번호는 8자 이상으로 정해 주세요.');
+      if (password !== String(data.get('password2') || '')) throw new Error('비밀번호 확인이 같지 않습니다.');
+      const nickname = String(data.get('nickname') || '').trim();
+      const realName = String(data.get('real_name') || '').trim();
+      if (!(await api.nicknameAvailable(nickname))) throw new Error('이미 사용 중인 닉네임입니다.');
+      const result = await api.signUp({
+        email: loginIdToEmail(data.get('login')),
+        password,
+        nickname,
+        realName,
+      });
+      if (!result.session) {
+        showToast('가입되었습니다. 이메일 확인이 켜져 있으면 메일을 확인해 주세요.');
+      } else {
+        showToast('가입되었습니다. 관리자 승인을 기다려 주세요.');
+      }
+      go('#/');
+      return;
+    }
+    if (kind === 'editor') {
+      await saveEditor(form);
+      return;
+    }
+    if (kind === 'comment') {
+      const body = String(data.get('body') || '').trim();
+      if (!body) throw new Error('댓글을 입력해 주세요.');
+      await api.createComment(form.dataset.post, state.profile.id, body);
+      await renderRoute();
+      showToast('댓글을 등록했습니다.');
+      return;
+    }
+    if (kind === 'comment-edit') {
+      await api.updateComment(form.dataset.id, String(data.get('body') || '').trim());
+      await renderRoute();
+      showToast('댓글을 고쳤습니다.');
+      return;
+    }
+    if (kind === 'account-nick') {
+      await api.updateNickname(state.profile.id, String(data.get('nickname') || '').trim());
+      await refreshShell();
+      await renderRoute();
+      showToast('닉네임을 바꿨습니다.');
+      return;
+    }
+    if (kind === 'account-password') {
+      const password = String(data.get('password') || '');
+      if (password.length < 8) throw new Error('비밀번호는 8자 이상으로 정해 주세요.');
+      if (password !== String(data.get('password2') || '')) throw new Error('비밀번호 확인이 같지 않습니다.');
+      await api.updatePassword(password);
+      form.reset();
+      showToast('비밀번호를 바꿨습니다.');
+      return;
+    }
+    if (kind === 'approve') {
+      await api.approveMember(form.dataset.id, data.get('group'));
+      await renderRoute();
+      showToast('승인했습니다.');
+      return;
+    }
+    if (kind === 'save-group') {
+      await api.approveMember(form.dataset.id, data.get('group'));
+      showToast('그룹을 바꿨습니다.');
+      return;
+    }
+    if (kind === 'member-nick') {
+      await api.updateNickname(form.dataset.id, String(data.get('nickname') || '').trim());
+      showToast('닉네임을 바꿨습니다.');
+      return;
+    }
+    if (kind === 'create-board') {
+      const max = state.boards.reduce((n, board) => Math.max(n, board.sort_order || 0), 0);
+      await api.createBoard({
+        name: String(data.get('name') || '').trim(),
+        description: String(data.get('description') || '').trim(),
+        visibility: data.get('visibility'),
+        sort_order: max + 10,
+      });
+      await refreshShell();
+      await renderRoute();
+      showToast('게시판을 만들었습니다.');
+      return;
+    }
+    if (kind === 'save-board') {
+      await api.updateBoard(form.dataset.id, {
+        name: String(data.get('name') || '').trim(),
+        description: String(data.get('description') || '').trim(),
+        visibility: data.get('visibility'),
+      });
+      await refreshShell();
+      await renderRoute();
+      showToast('게시판을 저장했습니다.');
+      return;
+    }
+    if (kind === 'create-category') {
+      const board = state.boards.find((item) => item.id === form.dataset.board);
+      const max = (board?.categories || []).reduce((n, category) => Math.max(n, category.sort_order || 0), 0);
+      await api.createCategory({
+        board_id: form.dataset.board,
+        name: String(data.get('name') || '').trim(),
+        sort_order: max + 10,
+      });
+      await refreshShell();
+      await renderRoute();
+      return;
+    }
+    if (kind === 'save-category') {
+      await api.updateCategory(form.dataset.id, { name: String(data.get('name') || '').trim() });
+      await refreshShell();
+      await renderRoute();
+      return;
+    }
+    if (kind === 'door') {
+      const fields = {
+        title: String(data.get('title') || '').trim(),
+        welcome_text: String(data.get('welcome_text') || ''),
+      };
+      const file = form.querySelector('input[name="hero"]')?.files?.[0];
+      if (file) {
+        const image = await compressImage(file, { maxEdge: 2000, limit: 3 * 1024 * 1024 });
+        const previous = state.settings?.hero_image_path;
+        fields.hero_image_path = await api.uploadHero(image);
+        if (previous) await api.removeHero(previous).catch(() => {});
+      }
+      await api.saveSettings(fields);
+      await refreshShell();
+      await renderRoute();
+      showToast('대문을 저장했습니다.');
+    }
+  } catch (error) {
+    console.error(error);
+    showToast(humanError(error));
+  } finally {
+    form.dataset.busy = '0';
+    if (button && button.isConnected) button.disabled = false;
+  }
+}
+
+async function moveBoard(id, dir) {
+  const boards = [...state.boards].sort((a, b) => a.sort_order - b.sort_order);
+  const index = boards.findIndex((board) => board.id === id);
+  const next = index + dir;
+  if (index < 0 || next < 0 || next >= boards.length) return;
+  const order = boards.map((board) => board.id);
+  const [item] = order.splice(index, 1);
+  order.splice(next, 0, item);
+  await Promise.all(order.map((boardId, position) => api.updateBoard(boardId, { sort_order: (position + 1) * 10 })));
+}
+
+async function moveCategory(boardId, id, dir) {
+  const board = state.boards.find((item) => item.id === boardId);
+  const categories = [...(board?.categories || [])];
+  const index = categories.findIndex((category) => category.id === id);
+  const next = index + dir;
+  if (index < 0 || next < 0 || next >= categories.length) return;
+  const order = categories.map((category) => category.id);
+  const [item] = order.splice(index, 1);
+  order.splice(next, 0, item);
+  await Promise.all(order.map((categoryId, position) => api.updateCategory(categoryId, { sort_order: (position + 1) * 10 })));
+}
+
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a[href^="#"]');
+  if (link) {
+    state.drawer = false;
+  }
+  const node = event.target.closest('[data-action]');
+  if (!node) return;
+  const action = node.dataset.action;
+  if (action === 'drawer-open') {
+    state.drawer = true;
+    syncDrawer();
+    return;
+  }
+  if (action === 'drawer-close') {
+    state.drawer = false;
+    syncDrawer();
+    return;
+  }
+  if (action === 'logout') {
+    event.preventDefault();
+    api.signOut().catch((error) => showToast(humanError(error)));
+    return;
+  }
+  if (action === 'drop-new') {
+    const index = Number(node.dataset.index);
+    const [file] = state.editor.files.splice(index, 1);
+    if (file?.previewUrl) URL.revokeObjectURL(file.previewUrl);
+    paintNewPreviews();
+    return;
+  }
+  if (action === 'drop-existing') {
+    const id = node.dataset.id;
+    if (state.editor.removed.has(id)) state.editor.removed.delete(id);
+    else state.editor.removed.add(id);
+    const item = node.closest('li');
+    item?.classList.toggle('removed', state.editor.removed.has(id));
+    node.textContent = state.editor.removed.has(id) ? '되돌리기' : '빼기';
+    return;
+  }
+  if (action === 'toggle-comment') {
+    const form = document.querySelector(`form[data-form="comment-edit"][data-id="${node.dataset.id}"]`);
+    if (form) form.hidden = !form.hidden;
+    return;
+  }
+  const confirmers = {
+    'delete-post': '이 글을 삭제할까요?',
+    'delete-comment': '이 댓글을 삭제할까요?',
+    reject: '이 가입을 거절할까요?',
+    'remove-member': `${node.dataset.name} 님을 삭제할까요? 그 회원의 글과 댓글도 함께 지워집니다.`,
+    'delete-board': `${node.dataset.name} 게시판과 그 안의 글을 모두 삭제할까요?`,
+    'delete-category': '이 분류를 삭제할까요? 글은 남고 분류만 빠집니다.',
+  };
+  if (confirmers[action] && !window.confirm(confirmers[action])) return;
+  const run = async () => {
+    if (action === 'delete-post') {
+      await api.deletePost(node.dataset.id);
+      go(boardHash(node.dataset.board));
+      showToast('글을 삭제했습니다.');
+      return;
+    }
+    if (action === 'delete-comment') {
+      await api.deleteComment(node.dataset.id);
+      await renderRoute();
+      return;
+    }
+    if (action === 'reject') {
+      await api.rejectMember(node.dataset.id);
+      await renderRoute();
+      showToast('거절했습니다.');
+      return;
+    }
+    if (action === 'remove-member') {
+      await api.removeMember(node.dataset.id);
+      await renderRoute();
+      showToast('회원을 삭제했습니다.');
+      return;
+    }
+    if (action === 'delete-board') {
+      await api.deleteBoard(node.dataset.id);
+      await refreshShell();
+      await renderRoute();
+      return;
+    }
+    if (action === 'delete-category') {
+      await api.deleteCategory(node.dataset.id);
+      await refreshShell();
+      await renderRoute();
+      return;
+    }
+    if (action === 'move-board') {
+      await moveBoard(node.dataset.id, Number(node.dataset.dir));
+      await refreshShell();
+      await renderRoute();
+      return;
+    }
+    if (action === 'move-category') {
+      await moveCategory(node.dataset.board, node.dataset.id, Number(node.dataset.dir));
+      await refreshShell();
+      await renderRoute();
+    }
+  };
+  run().catch((error) => {
+    console.error(error);
+    showToast(humanError(error));
+  });
+});
+
+document.addEventListener('submit', (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || !form.dataset.form) return;
+  event.preventDefault();
+  handleSubmit(form);
+});
+
+document.addEventListener('change', async (event) => {
+  const target = event.target;
+  if (target.matches('#editor-form select[name="board_id"]')) {
+    fillCategories(target.value);
+    return;
+  }
+  if (!target.matches('#image-input')) return;
+  const files = [...target.files];
+  target.value = '';
+  const note = document.querySelector('.uploads .hint');
+  if (note) note.textContent = '사진을 줄이는 중…';
+  try {
+    for (const file of files) {
+      if (keptImageCount() >= 8) {
+        showToast('이미지는 글당 8장까지입니다.');
+        break;
+      }
+      const compressed = await compressImage(file);
+      compressed.previewUrl = URL.createObjectURL(compressed);
+      compressed.compressed = compressed;
+      state.editor.files.push(compressed);
+    }
+  } catch (error) {
+    showToast(humanError(error));
+  } finally {
+    if (note) note.textContent = '사진은 올리기 전에 가로·세로 1600px 이하로 줄입니다. 한 글에 8장까지, 영상 파일은 올리지 않습니다.';
+    paintNewPreviews();
+  }
+});
+
+document.addEventListener('input', (event) => {
+  const input = event.target;
+  if (!input.matches('[data-nick-check]')) return;
+  const status = input.form?.querySelector('[data-nick-status]') || document.querySelector('[data-nick-status]');
+  if (!status) return;
+  const value = input.value.trim();
+  clearTimeout(nickTimer);
+  if (value.length < 2 || value.length > 12) {
+    status.textContent = value ? '2~12자로 입력해 주세요.' : '';
+    status.dataset.state = value ? 'bad' : '';
+    return;
+  }
+  if (!state.configured || state.preview) {
+    status.textContent = '서버에 연결되면 중복을 확인합니다.';
+    return;
+  }
+  status.textContent = '확인 중…';
+  status.dataset.state = '';
+  nickTimer = setTimeout(async () => {
+    try {
+      const ok = await api.nicknameAvailable(value);
+      if (input.value.trim() !== value) return;
+      status.textContent = ok ? '사용할 수 있는 닉네임입니다.' : '이미 사용 중입니다.';
+      status.dataset.state = ok ? 'ok' : 'bad';
+    } catch (error) {
+      status.textContent = humanError(error);
+      status.dataset.state = 'bad';
+    }
+  }, 300);
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && state.drawer) {
+    state.drawer = false;
+    syncDrawer();
+  }
+});
+
+window.addEventListener('hashchange', () => {
+  state.drawer = false;
+  renderRoute();
+});
+window.addEventListener('resize', syncDrawer);
+
+async function boot() {
+  state.configured = configured();
+  state.loading = true;
+  paint();
+  if (!state.configured) {
+    state.loading = false;
+    await renderRoute();
+    return;
+  }
+  try {
+    state.settings = await api.fetchSettings();
+    state.heroSrc = api.heroUrl(state.settings?.hero_image_path);
+  } catch (error) {
+    console.error(error);
+  }
+  api.supabase().auth.onAuthStateChange((_event, session) => {
+    setTimeout(() => {
+      applySession(session).catch((error) => {
+        console.error(error);
+        showToast(humanError(error));
+      });
+    }, 0);
+  });
+}
+
+boot();

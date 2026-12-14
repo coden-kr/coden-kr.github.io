@@ -1,0 +1,804 @@
+import {
+  authorLabel,
+  boardHash,
+  canBrowse,
+  emailToLoginId,
+  esc,
+  formatBytes,
+  formatDate,
+  formatDateTime,
+  roleLabel,
+  visibilityLabel,
+  youtubeEmbed,
+} from './util.js';
+
+function badge(type) {
+  if (type === 'global') return '<span class="badge">전체공지</span>';
+  if (type === 'board') return '<span class="badge brass">공지</span>';
+  return '';
+}
+
+function icons(post) {
+  const image = post.images?.length ? '<span class="pico" title="이미지">🖼</span>' : '';
+  const video = post.youtube_url ? '<span class="pico" title="동영상">🎬</span>' : '';
+  return image || video ? `<span class="picos">${image}${video}</span>` : '';
+}
+
+function categoryMark(post) {
+  return post.category?.name ? `<span class="pcat">[${esc(post.category.name)}]</span> ` : '';
+}
+
+function titleBits(post) {
+  return `${badge(post.notice_type)}${categoryMark(post)}${esc(post.title)}${icons(post)}`;
+}
+
+function pager(route, total, pageSize) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  if (total <= pageSize) return '';
+  const page = Math.min(route.page, pages);
+  const start = Math.max(1, page - 2);
+  const end = Math.min(pages, start + 4);
+  const buttons = [];
+  for (let i = start; i <= end; i += 1) {
+    buttons.push(
+      `<a class="page-btn ${i === page ? 'on' : ''}" href="${boardHash(route.boardId, i, route.categoryId)}" ${i === page ? 'aria-current="page"' : ''}>${i}</a>`,
+    );
+  }
+  return `
+    <nav class="pager" aria-label="페이지">
+      <a class="page-btn ${page <= 1 ? 'off' : ''}" href="${boardHash(route.boardId, Math.max(1, page - 1), route.categoryId)}">이전</a>
+      ${buttons.join('')}
+      <a class="page-btn ${page >= pages ? 'off' : ''}" href="${boardHash(route.boardId, Math.min(pages, page + 1), route.categoryId)}">다음</a>
+    </nav>
+  `;
+}
+
+function postTable(posts) {
+  if (!posts.length) return '';
+  const rows = posts
+    .map(
+      (post) => `
+      <tr class="${post.notice_type ? 'is-notice' : ''}">
+        <td class="title-cell"><a href="#/post/${esc(post.id)}">${titleBits(post)}</a></td>
+        <td class="date">${formatDate(post.created_at)}</td>
+        <td>${esc(authorLabel(post.author))}</td>
+        <td class="num">${Number(post.view_count || 0).toLocaleString('ko-KR')}</td>
+      </tr>`,
+    )
+    .join('');
+  return `
+    <table class="plist">
+      <thead>
+        <tr>
+          <th>제목</th>
+          <th>작성일</th>
+          <th>작성자</th>
+          <th class="num">조회</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+}
+
+function postMobile(posts) {
+  if (!posts.length) return '';
+  const rows = posts
+    .map(
+      (post) => `
+      <li class="${post.notice_type ? 'is-notice' : ''}">
+        <a href="#/post/${esc(post.id)}">
+          <span class="mtitle">${titleBits(post)}</span>
+          <span class="mmeta">${formatDate(post.created_at)} · ${esc(authorLabel(post.author))} · 조회 ${Number(post.view_count || 0).toLocaleString('ko-KR')}</span>
+        </a>
+      </li>`,
+    )
+    .join('');
+  return `<ul class="plist-m">${rows}</ul>`;
+}
+
+function lists(posts) {
+  return `${postMobile(posts)}${postTable(posts)}`;
+}
+
+function userBox(profile) {
+  if (!profile) {
+    return `
+      <a class="btn block" href="#/login">로그인</a>
+      <a class="btn ghost block" href="#/signup">가입하기</a>
+    `;
+  }
+  return `
+    <p class="who"><strong>${esc(profile.nickname)}</strong><span>${esc(roleLabel(profile))}</span></p>
+    <p class="who-name">${esc(authorLabel(profile))}</p>
+    <div class="side-actions">
+      <a href="#/me">내 정보</a>
+      <button type="button" data-action="logout">로그아웃</button>
+    </div>
+  `;
+}
+
+function tabs(profile, route) {
+  const items = [{ href: '#/', id: 'home', label: '대문' }];
+  if (!profile) {
+    items.push({ href: '#/login', id: 'login', label: '로그인' }, { href: '#/signup', id: 'signup', label: '가입' });
+  } else if (!canBrowse(profile)) {
+    items.push({ href: '#/me', id: 'me', label: '내 정보' });
+  } else {
+    items.push(
+      { href: '#/boards', id: 'boards', label: '게시판' },
+      { href: '#/write', id: 'write', label: '글쓰기' },
+      { href: '#/me', id: 'me', label: '내 정보' },
+    );
+  }
+  const active = route.name === 'board' ? 'boards' : route.name === 'edit' ? 'write' : route.name;
+  return items
+    .map(
+      (item) =>
+        `<a href="${item.href}" class="${active === item.id ? 'on' : ''}" ${active === item.id ? 'aria-current="page"' : ''}><span>${item.label}</span></a>`,
+    )
+    .join('');
+}
+
+export function renderApp(state) {
+  const title = state.settings?.title || '경훈의 서재';
+  const browse = canBrowse(state.profile);
+  const boards = browse ? state.boards || [] : [];
+  const boardLinks = boards
+    .map((board) => {
+      const on = state.route.name === 'board' && state.route.boardId === board.id;
+      const tag =
+        state.profile?.role === 'admin'
+          ? `<small>${esc(visibilityLabel(board.visibility))}</small>`
+          : '';
+      return `<a class="nav-link ${on ? 'active' : ''}" href="#/board/${esc(board.id)}" ${on ? 'aria-current="page"' : ''}><span>${esc(board.name)}</span>${tag}</a>`;
+    })
+    .join('');
+  return `
+    <a class="skip" href="#view">본문으로</a>
+    <div class="backdrop" data-action="drawer-close"></div>
+    <aside class="sidebar">
+      <div class="side-top">
+        <a class="brand" href="#/">
+          <span class="seal" aria-hidden="true">경</span>
+          <span class="brand-text"><strong>${esc(title)}</strong><small>members only</small></span>
+        </a>
+        <button type="button" class="icon-btn close-drawer" data-action="drawer-close">닫기</button>
+      </div>
+      <nav class="side-nav" aria-label="메뉴">
+        <a class="nav-link ${state.route.name === 'home' ? 'active' : ''}" href="#/">대문</a>
+        ${
+          browse
+            ? `<p class="nav-label">게시판</p>${boardLinks || '<p class="nav-empty">아직 게시판이 없습니다</p>'}`
+            : ''
+        }
+        ${
+          state.profile?.role === 'admin'
+            ? `<p class="nav-label">관리</p><a class="nav-link ${state.route.name === 'admin' ? 'active' : ''}" href="#/admin/members">관리 화면</a>`
+            : ''
+        }
+      </nav>
+      <div class="side-user">${userBox(state.profile)}</div>
+    </aside>
+    <div class="content">
+      <header class="mhead">
+        <button type="button" class="icon-btn" data-action="drawer-open" aria-label="메뉴 열기"><span class="burger"></span></button>
+        <a class="mbrand" href="#/">${esc(title)}</a>
+        ${
+          state.profile
+            ? `<a class="mme" href="#/me">${esc(state.profile.nickname)}</a>`
+            : `<a class="mme" href="#/login">로그인</a>`
+        }
+      </header>
+      ${
+        state.configured
+          ? ''
+          : '<p class="banner">public/config.js에 Supabase 주소와 anon 키를 넣어야 연결됩니다. 순서는 SETUP_KO.md에 있습니다.</p>'
+      }
+      ${state.preview ? '<p class="banner preview-note">화면 미리보기입니다. 샘플 데이터이며 서버와 연결되어 있지 않습니다.</p>' : ''}
+      <div class="sheet"><main id="view" tabindex="-1">${renderView(state)}</main></div>
+    </div>
+    <nav class="tabbar" aria-label="바로가기">${tabs(state.profile, state.route)}</nav>
+    <div class="toast" ${state.toast ? '' : 'hidden'}>${esc(state.toast)}</div>
+  `;
+}
+
+function homeView(state) {
+  const settings = state.settings;
+  const title = settings?.title || '경훈의 서재';
+  const welcome =
+    settings?.welcome_text ||
+    (state.configured
+      ? '대문을 불러오지 못했습니다.'
+      : 'Supabase를 연결하면 이 글과 사진을 관리 화면에서 바꿀 수 있습니다.');
+  const src = settings?.hero_image_path ? state.heroSrc || '/default-hero.svg' : '/default-hero.svg';
+  let note = '';
+  if (state.profile?.role === 'pending') {
+    note = '<p class="banner">가입은 되었습니다. 관리자가 승인한 뒤에 게시판이 열립니다.</p>';
+  } else if (state.profile?.role === 'rejected') {
+    note = '<p class="banner bad">가입이 거절되었습니다. 관리자에게 문의해 주세요.</p>';
+  }
+  const actions = !state.profile
+    ? `<div class="home-actions"><a class="btn" href="#/login">로그인</a><a class="btn ghost" href="#/signup">가입하기</a></div>`
+    : canBrowse(state.profile)
+      ? `<p class="hello">${esc(state.profile.nickname)} 님, 어서 오세요.</p><a class="btn" href="#/boards">게시판으로</a>`
+      : '';
+  return `
+    <article class="home">
+      <img class="hero" src="${esc(src)}" alt="" onerror="this.onerror=null;this.src='/default-hero.svg'">
+      <h1>${esc(title)}</h1>
+      ${note}
+      <div class="welcome">${esc(welcome)}</div>
+      ${actions}
+    </article>
+  `;
+}
+
+function authView(mode) {
+  const login = mode === 'login';
+  return `
+    <section class="auth-card">
+      <h1>${login ? '로그인' : '회원가입'}</h1>
+      <p class="lead">${
+        login
+          ? '가입할 때 적은 아이디와 비밀번호를 입력하세요.'
+          : '아이디는 가입 후 바꿀 수 없습니다. 이메일 또는 영문 아이디를 정하세요.'
+      }</p>
+      <form data-form="${login ? 'login' : 'signup'}">
+        <label>로그인 아이디
+          <input name="login" autocomplete="username" required maxlength="80" placeholder="이메일 또는 영문 아이디">
+        </label>
+        ${
+          login
+            ? ''
+            : `<p class="hint">영문 아이디는 3~30자입니다. 이메일이 아니면 확인 메일이 가지 않습니다.</p>`
+        }
+        <label>비밀번호
+          <input name="password" type="password" autocomplete="${login ? 'current-password' : 'new-password'}" required minlength="8">
+        </label>
+        ${
+          login
+            ? ''
+            : `
+          <label>비밀번호 확인
+            <input name="password2" type="password" autocomplete="new-password" required minlength="8">
+          </label>
+          <label>닉네임
+            <input name="nickname" data-nick-check maxlength="12" required placeholder="2~12자, 중복 불가">
+          </label>
+          <p class="nick-status" data-nick-status></p>
+          <label>이름
+            <input name="real_name" maxlength="30" required autocomplete="name">
+          </label>
+        `
+        }
+        <button class="btn" type="submit">${login ? '로그인' : '가입하기'}</button>
+      </form>
+      <p class="switch">${
+        login
+          ? '계정이 없으면 <a href="#/signup">가입</a>'
+          : '이미 계정이 있으면 <a href="#/login">로그인</a>'
+      }</p>
+    </section>
+  `;
+}
+
+function boardsView(state) {
+  const boards = state.boards || [];
+  if (!boards.length) {
+    return `<h1>게시판</h1><p class="empty">아직 게시판이 없습니다.</p>`;
+  }
+  return `
+    <h1>게시판</h1>
+    <ul class="board-index">
+      ${boards
+        .map(
+          (board) => `
+          <li>
+            <a href="#/board/${esc(board.id)}">
+              <strong>${esc(board.name)}</strong>
+              <span>${esc(board.description || '설명 없음')}</span>
+            </a>
+          </li>`,
+        )
+        .join('')}
+    </ul>
+  `;
+}
+
+function boardView(state) {
+  const data = state.pageData || {};
+  if (data.missing) return '<p class="empty">게시판을 찾을 수 없습니다.</p>';
+  const board = data.board;
+  const chips = [{ id: '', name: '전체' }, ...(board.categories || [])];
+  const rows = [...(data.globalNotices || []), ...(data.boardNotices || []), ...(data.posts || [])];
+  const empty = !rows.length
+    ? '<p class="empty">아직 글이 없습니다.</p>'
+    : !(data.posts || []).length
+      ? '<p class="empty">일반 글이 없습니다.</p>'
+      : '';
+  return `
+    <header class="board-head">
+      <div>
+        <p class="crumb">게시판</p>
+        <h1>${esc(board.name)}</h1>
+        ${board.description ? `<p class="lead">${esc(board.description)}</p>` : ''}
+      </div>
+      <a class="btn" href="#/write/${esc(board.id)}">글쓰기</a>
+    </header>
+    <div class="chips" role="tablist" aria-label="분류">
+      ${chips
+        .map((chip) => {
+          const on = (state.route.categoryId || '') === chip.id;
+          return `<a class="chip ${on ? 'on' : ''}" href="${boardHash(board.id, 1, chip.id)}" ${on ? 'aria-current="true"' : ''}>${esc(chip.name)}</a>`;
+        })
+        .join('')}
+    </div>
+    ${lists(rows)}
+    ${empty}
+    ${pager(state.route, data.total || 0, data.pageSize || 15)}
+  `;
+}
+
+function postView(state) {
+  const data = state.pageData || {};
+  if (data.missing) return '<p class="empty">글을 찾을 수 없습니다.</p>';
+  const post = data.post;
+  const mine = state.profile && (state.profile.role === 'admin' || state.profile.id === post.author_id);
+  const embed = youtubeEmbed(post.youtube_url);
+  const images = (post.images || [])
+    .filter((image) => image.url)
+    .map((image) => `<img class="post-photo" src="${esc(image.url)}" alt="">`)
+    .join('');
+  const comments = data.comments || [];
+  return `
+    <article class="post">
+      <p class="crumb"><a href="#/board/${esc(post.board_id || post.board?.id || '')}">${esc(post.board?.name || '목록')}</a></p>
+      <h1>${badge(post.notice_type)}${esc(post.title)}</h1>
+      <p class="post-meta">${esc(authorLabel(post.author))} · ${formatDateTime(post.created_at)} · 조회 ${Number(post.view_count || 0).toLocaleString('ko-KR')}</p>
+      ${
+        mine
+          ? `<div class="row-actions">
+              <a class="btn ghost" href="#/edit/${esc(post.id)}">수정</a>
+              <button type="button" class="btn ghost danger" data-action="delete-post" data-id="${esc(post.id)}" data-board="${esc(post.board_id)}">삭제</button>
+            </div>`
+          : ''
+      }
+      ${images ? `<div class="photos">${images}</div>` : ''}
+      ${
+        embed
+          ? `<div class="video"><iframe src="${embed}" title="유튜브 영상" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>`
+          : ''
+      }
+      <div class="body">${esc(post.body || '')}</div>
+    </article>
+    <section class="comments">
+      <h2>댓글 ${comments.length}</h2>
+      ${
+        comments.length
+          ? comments
+              .map((comment) => {
+                const own = state.profile && (state.profile.role === 'admin' || state.profile.id === comment.author_id);
+                return `
+                <article class="comment" data-comment="${esc(comment.id)}">
+                  <header>
+                    <strong>${esc(comment.author?.nickname || '알 수 없음')}</strong>
+                    <time>${formatDateTime(comment.created_at)}</time>
+                  </header>
+                  <div class="body">${esc(comment.body)}</div>
+                  ${
+                    own
+                      ? `<div class="row-actions">
+                          <button type="button" class="text-btn" data-action="toggle-comment" data-id="${esc(comment.id)}">수정</button>
+                          <button type="button" class="text-btn danger" data-action="delete-comment" data-id="${esc(comment.id)}">삭제</button>
+                        </div>
+                        <form class="comment-edit" data-form="comment-edit" data-id="${esc(comment.id)}" hidden>
+                          <textarea name="body" maxlength="2000" required>${esc(comment.body)}</textarea>
+                          <button class="btn" type="submit">저장</button>
+                        </form>`
+                      : ''
+                  }
+                </article>`;
+              })
+              .join('')
+          : '<p class="empty">아직 댓글이 없습니다.</p>'
+      }
+      <form data-form="comment" data-post="${esc(post.id)}">
+        <label>댓글
+          <textarea name="body" maxlength="2000" required placeholder="닉네임으로 표시됩니다"></textarea>
+        </label>
+        <button class="btn" type="submit">등록</button>
+      </form>
+    </section>
+  `;
+}
+
+function editorView(state) {
+  const data = state.pageData || {};
+  if (data.missing) return '<p class="empty">글을 찾을 수 없습니다.</p>';
+  const post = data.post;
+  const boards = state.boards || [];
+  if (!boards.length) {
+    return `<h1>글쓰기</h1><p class="empty">게시판이 없습니다.${
+      state.profile?.role === 'admin' ? ' <a href="#/admin/boards">게시판을 만들어 주세요.</a>' : ''
+    }</p>`;
+  }
+  const boardId = post?.board_id || state.route.boardId || boards[0].id;
+  const board = boards.find((item) => item.id === boardId) || boards[0];
+  const categories = board.categories || [];
+  const existing = state.editor?.existing || [];
+  const removed = state.editor?.removed || new Set();
+  return `
+    <h1>${post ? '글 수정' : '글쓰기'}</h1>
+    <form id="editor-form" data-form="editor" data-id="${post ? esc(post.id) : ''}">
+      <label>게시판
+        <select name="board_id">
+          ${boards
+            .map(
+              (item) =>
+                `<option value="${esc(item.id)}" ${item.id === board.id ? 'selected' : ''}>${esc(item.name)}</option>`,
+            )
+            .join('')}
+        </select>
+      </label>
+      <label>분류
+        <select name="category_id">
+          <option value="">분류 없음</option>
+          ${categories
+            .map(
+              (item) =>
+                `<option value="${esc(item.id)}" ${post?.category_id === item.id ? 'selected' : ''}>${esc(item.name)}</option>`,
+            )
+            .join('')}
+        </select>
+      </label>
+      <label>제목
+        <input name="title" required maxlength="120" value="${esc(post?.title || '')}">
+      </label>
+      <label>내용
+        <textarea name="body" maxlength="20000" rows="10">${esc(post?.body || '')}</textarea>
+      </label>
+      <label>유튜브 주소
+        <input name="youtube" value="${esc(post?.youtube_url || '')}" placeholder="https://www.youtube.com/watch?v=...">
+      </label>
+      ${
+        state.profile?.role === 'admin'
+          ? `<label>공지
+              <select name="notice_type">
+                <option value="" ${!post?.notice_type ? 'selected' : ''}>일반 글</option>
+                <option value="board" ${post?.notice_type === 'board' ? 'selected' : ''}>게시판 공지</option>
+                <option value="global" ${post?.notice_type === 'global' ? 'selected' : ''}>전체 공지</option>
+              </select>
+            </label>`
+          : ''
+      }
+      <div class="uploads">
+        <p class="hint">사진은 올리기 전에 가로·세로 1600px 이하로 줄입니다. 한 글에 8장까지, 영상 파일은 올리지 않습니다.</p>
+        ${
+          existing.length
+            ? `<ul class="thumbs" id="old-previews">
+                ${existing
+                  .map(
+                    (image) => `
+                    <li class="${removed.has(image.id) ? 'removed' : ''}" data-image="${esc(image.id)}">
+                      <img src="${esc(image.url || '/default-hero.svg')}" alt="">
+                      <button type="button" data-action="drop-existing" data-id="${esc(image.id)}">${removed.has(image.id) ? '되돌리기' : '빼기'}</button>
+                    </li>`,
+                  )
+                  .join('')}
+              </ul>`
+            : ''
+        }
+        <ul class="thumbs" id="new-previews"></ul>
+        <label class="file-btn">사진 추가
+          <input id="image-input" type="file" accept="image/*" multiple>
+        </label>
+      </div>
+      <div class="form-actions">
+        <button class="btn" type="submit">${post ? '저장' : '등록'}</button>
+        <a class="btn ghost" href="${post ? `#/post/${esc(post.id)}` : `#/board/${esc(board.id)}`}">취소</a>
+      </div>
+    </form>
+  `;
+}
+
+function accountView(state) {
+  const profile = state.profile;
+  if (!profile) return '<p class="empty">로그인이 필요합니다.</p>';
+  const browse = canBrowse(profile);
+  return `
+    <h1>내 정보</h1>
+    <dl class="facts">
+      <div><dt>아이디</dt><dd>${esc(emailToLoginId(profile.login_id || profile.email || ''))}</dd></div>
+      <div><dt>이름</dt><dd>${esc(profile.real_name)}</dd></div>
+      <div><dt>상태</dt><dd>${esc(roleLabel(profile))}</dd></div>
+    </dl>
+    <p class="hint">로그인 아이디와 이름은 바꿀 수 없습니다.</p>
+    ${
+      profile.role === 'pending'
+        ? '<p class="banner">승인 대기 중입니다. 비밀번호는 미리 바꿔 둘 수 있습니다.</p>'
+        : ''
+    }
+    ${
+      profile.role === 'rejected'
+        ? '<p class="banner bad">가입이 거절되었습니다.</p>'
+        : ''
+    }
+    ${
+      browse
+        ? `<form data-form="account-nick">
+            <label>닉네임
+              <input name="nickname" value="${esc(profile.nickname)}" maxlength="12" required data-nick-check>
+            </label>
+            <p class="nick-status" data-nick-status></p>
+            <button class="btn" type="submit">닉네임 저장</button>
+          </form>`
+        : ''
+    }
+    <form data-form="account-password">
+      <label>새 비밀번호
+        <input name="password" type="password" minlength="8" required autocomplete="new-password">
+      </label>
+      <label>새 비밀번호 확인
+        <input name="password2" type="password" minlength="8" required autocomplete="new-password">
+      </label>
+      <button class="btn" type="submit">비밀번호 변경</button>
+    </form>
+    ${profile.role === 'admin' ? '<p><a class="btn ghost" href="#/admin/members">관리 화면</a></p>' : ''}
+    <button type="button" class="btn ghost" data-action="logout">로그아웃</button>
+  `;
+}
+
+function meter(label, used, limit) {
+  const ratio = limit > 0 ? used / limit : 0;
+  const width = Math.min(100, Math.round(ratio * 100));
+  const shown = (Math.round(ratio * 1000) / 10).toLocaleString('ko-KR');
+  const warn = ratio >= 0.8;
+  return `
+    <div class="meter ${warn ? 'warn' : ''}">
+      <div class="meter-top">
+        <span>${esc(label)}</span>
+        <strong>${formatBytes(used)} / ${formatBytes(limit)} · ${shown}%</strong>
+      </div>
+      <div class="meter-track" role="meter" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${width}">
+        <div class="meter-fill" style="width:${width}%"></div>
+      </div>
+      ${warn ? '<p class="hint warn-text">80%를 넘었습니다.</p>' : ''}
+    </div>
+  `;
+}
+
+function memberCard(member, selfId) {
+  const login = emailToLoginId(member.login_id);
+  const waiting = member.role === 'pending' || member.role === 'rejected';
+  const removable = member.role !== 'admin' && member.id !== selfId;
+  return `
+    <article class="mcard">
+      <div>
+        <strong>${esc(member.nickname)}(${esc(member.real_name)})</strong>
+        <span class="badge ${member.role === 'pending' ? '' : member.role === 'admin' ? 'brass' : 'quiet'}">${esc(roleLabel(member))}</span>
+        <p class="meta">${esc(login)} · ${formatDate(member.created_at)}</p>
+      </div>
+      <div class="mcard-forms">
+        ${
+          waiting
+            ? `<form data-form="approve" data-id="${esc(member.id)}">
+                <select name="group" aria-label="그룹">
+                  <option value="A">A조</option>
+                  <option value="B">B조</option>
+                </select>
+                <button class="btn" type="submit">승인</button>
+              </form>`
+            : ''
+        }
+        ${
+          member.role === 'member'
+            ? `<form data-form="save-group" data-id="${esc(member.id)}">
+                <select name="group" aria-label="그룹">
+                  <option value="A" ${member.group_code === 'A' ? 'selected' : ''}>A조</option>
+                  <option value="B" ${member.group_code === 'B' ? 'selected' : ''}>B조</option>
+                </select>
+                <button class="btn ghost" type="submit">그룹 저장</button>
+              </form>`
+            : ''
+        }
+        ${
+          member.role !== 'admin'
+            ? `<form data-form="member-nick" data-id="${esc(member.id)}">
+                <input name="nickname" value="${esc(member.nickname)}" maxlength="12" aria-label="닉네임" required>
+                <button class="btn ghost" type="submit">닉네임 저장</button>
+              </form>`
+            : ''
+        }
+      </div>
+      <div class="row-actions">
+        ${
+          member.role === 'pending'
+            ? `<button type="button" class="btn ghost" data-action="reject" data-id="${esc(member.id)}">거절</button>`
+            : ''
+        }
+        ${
+          removable
+            ? `<button type="button" class="btn ghost danger" data-action="remove-member" data-id="${esc(member.id)}" data-name="${esc(member.nickname)}">삭제</button>`
+            : ''
+        }
+      </div>
+    </article>
+  `;
+}
+
+function adminMembers(state) {
+  const members = state.pageData?.members || [];
+  const pending = members.filter((member) => member.role === 'pending' || member.role === 'rejected');
+  const rest = members.filter((member) => member.role === 'member' || member.role === 'admin');
+  return `
+    ${adminNav('members')}
+    <h1>회원</h1>
+    <h2>승인 대기 · 거절 ${pending.length}</h2>
+    <div class="mcards">${pending.length ? pending.map((member) => memberCard(member, state.profile.id)).join('') : '<p class="empty">대기 중인 회원이 없습니다.</p>'}</div>
+    <h2>회원 ${rest.length}</h2>
+    <div class="mcards">${rest.map((member) => memberCard(member, state.profile.id)).join('')}</div>
+  `;
+}
+
+function visibilityOptions(current) {
+  return ['admin', 'A', 'B', 'AB']
+    .map((value) => `<option value="${value}" ${value === current ? 'selected' : ''}>${visibilityLabel(value)}</option>`)
+    .join('');
+}
+
+function adminBoards(state) {
+  const boards = state.boards || [];
+  return `
+    ${adminNav('boards')}
+    <h1>게시판</h1>
+    <div class="stack">
+      ${boards
+        .map(
+          (board, index) => `
+          <section class="panel">
+            <form data-form="save-board" data-id="${esc(board.id)}">
+              <div class="panel-grid">
+                <label>이름<input name="name" required maxlength="40" value="${esc(board.name)}"></label>
+                <label>보이는 사람
+                  <select name="visibility">${visibilityOptions(board.visibility)}</select>
+                </label>
+                <label class="wide">설명<input name="description" maxlength="200" value="${esc(board.description || '')}"></label>
+              </div>
+              <div class="row-actions">
+                <button class="btn" type="submit">저장</button>
+                <button class="btn ghost" type="button" data-action="move-board" data-id="${esc(board.id)}" data-dir="-1" ${index === 0 ? 'disabled' : ''}>위로</button>
+                <button class="btn ghost" type="button" data-action="move-board" data-id="${esc(board.id)}" data-dir="1" ${index === boards.length - 1 ? 'disabled' : ''}>아래로</button>
+                <button class="btn ghost danger" type="button" data-action="delete-board" data-id="${esc(board.id)}" data-name="${esc(board.name)}">삭제</button>
+              </div>
+            </form>
+            <div class="cats">
+              ${(board.categories || [])
+                .map(
+                  (category, catIndex) => `
+                  <div class="cat-row">
+                    <form data-form="save-category" data-id="${esc(category.id)}">
+                      <input name="name" value="${esc(category.name)}" maxlength="30" required aria-label="분류 이름">
+                      <button class="btn ghost" type="submit">저장</button>
+                    </form>
+                    <button type="button" class="text-btn" data-action="move-category" data-board="${esc(board.id)}" data-id="${esc(category.id)}" data-dir="-1" ${catIndex === 0 ? 'disabled' : ''}>위</button>
+                    <button type="button" class="text-btn" data-action="move-category" data-board="${esc(board.id)}" data-id="${esc(category.id)}" data-dir="1" ${catIndex === board.categories.length - 1 ? 'disabled' : ''}>아래</button>
+                    <button type="button" class="text-btn danger" data-action="delete-category" data-id="${esc(category.id)}">삭제</button>
+                  </div>`,
+                )
+                .join('')}
+              <form data-form="create-category" data-board="${esc(board.id)}" class="cat-add">
+                <input name="name" maxlength="30" placeholder="새 분류" aria-label="새 분류">
+                <button class="btn ghost" type="submit">분류 추가</button>
+              </form>
+            </div>
+          </section>`,
+        )
+        .join('')}
+    </div>
+    <section class="panel">
+      <h2>새 게시판</h2>
+      <form data-form="create-board">
+        <label>이름<input name="name" required maxlength="40"></label>
+        <label>설명<input name="description" maxlength="200"></label>
+        <label>보이는 사람
+          <select name="visibility">
+            <option value="AB">A·B</option>
+            <option value="A">A조</option>
+            <option value="B">B조</option>
+            <option value="admin">나만 보기</option>
+          </select>
+        </label>
+        <button class="btn" type="submit">게시판 만들기</button>
+      </form>
+    </section>
+  `;
+}
+
+function adminDoor(state) {
+  const settings = state.settings || {};
+  const src = settings.hero_image_path ? state.heroSrc || '/default-hero.svg' : '/default-hero.svg';
+  return `
+    ${adminNav('door')}
+    <h1>대문</h1>
+    <form data-form="door">
+      <label>제목<input name="title" required maxlength="40" value="${esc(settings.title || '')}"></label>
+      <label>인사말
+        <textarea name="welcome_text" rows="8" maxlength="4000">${esc(settings.welcome_text || '')}</textarea>
+      </label>
+      <img class="hero door-preview" src="${esc(src)}" alt="">
+      <label class="file-btn">대문 사진 바꾸기
+        <input name="hero" type="file" accept="image/*">
+      </label>
+      <p class="hint">이 사진만 로그인하지 않은 사람도 봅니다. 글에 올리는 사진은 비공개입니다.</p>
+      <button class="btn" type="submit">대문 저장</button>
+    </form>
+  `;
+}
+
+function adminUsage(state) {
+  const usage = state.pageData?.usage;
+  if (!usage) return `${adminNav('usage')}<p class="empty">용량을 불러오지 못했습니다.</p>`;
+  return `
+    ${adminNav('usage')}
+    <h1>용량</h1>
+    <p class="lead">무료 한도입니다. 80%를 넘으면 막대가 주황으로 바뀝니다. 데이터베이스 용량에는 시스템 테이블도 포함됩니다.</p>
+    ${meter('데이터베이스', Number(usage.database_bytes) || 0, Number(usage.database_limit) || 524288000)}
+    ${meter('파일 저장소', Number(usage.storage_bytes) || 0, Number(usage.storage_limit) || 1073741824)}
+    <p class="hint">영상은 유튜브 주소만 붙이고, 사진은 올리기 전에 자동으로 줄입니다.</p>
+  `;
+}
+
+function adminNav(section) {
+  const items = [
+    ['members', '회원'],
+    ['boards', '게시판'],
+    ['door', '대문'],
+    ['usage', '용량'],
+  ];
+  return `
+    <nav class="admin-nav" aria-label="관리">
+      ${items
+        .map(
+          ([id, label]) =>
+            `<a href="#/admin/${id}" class="${section === id ? 'on' : ''}" ${section === id ? 'aria-current="page"' : ''}>${label}</a>`,
+        )
+        .join('')}
+    </nav>
+  `;
+}
+
+function adminView(state) {
+  const section = state.route.adminSection || 'members';
+  if (section === 'boards') return adminBoards(state);
+  if (section === 'door') return adminDoor(state);
+  if (section === 'usage') return adminUsage(state);
+  return adminMembers(state);
+}
+
+export function renderView(state) {
+  if (state.pageData?.error) return `<p class="banner bad">${esc(state.pageData.error)}</p>`;
+  switch (state.route.name) {
+    case 'home':
+      return homeView(state);
+    case 'login':
+      return authView('login');
+    case 'signup':
+      return authView('signup');
+    case 'boards':
+      return boardsView(state);
+    case 'board':
+      return boardView(state);
+    case 'post':
+      return postView(state);
+    case 'write':
+    case 'edit':
+      return editorView(state);
+    case 'me':
+      return accountView(state);
+    case 'admin':
+      return adminView(state);
+    default:
+      return '<p class="empty">페이지를 찾을 수 없습니다.</p>';
+  }
+}
