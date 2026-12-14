@@ -1,4 +1,6 @@
 import { THEME_FIELDS, isHexColor } from './theme.js';
+import { BG_IMAGE_FIELDS, isSafeImagePath } from './bgimages.js';
+import { heroUrl } from './api.js';
 import {
   authorLabel,
   boardHash,
@@ -724,6 +726,24 @@ function adminBoards(state) {
   `;
 }
 
+function bgImageRow(field, saved) {
+  const path = isSafeImagePath(saved[field.key]) ? saved[field.key] : '';
+  return `
+    <div class="bg-row">
+      <div class="bg-preview ${path ? '' : 'empty'}" ${path ? `style="background-image:url('${esc(heroUrl(path))}')"` : ''}>${path ? '' : '이미지 없음'}</div>
+      <div class="bg-controls">
+        <strong>${esc(field.label)}</strong>
+        <p class="hint bg-hint">${esc(field.hint)}</p>
+        <div class="row-actions">
+          <label class="file-btn">${path ? '이미지 바꾸기' : '이미지 올리기'}
+            <input type="file" accept="image/*" data-bg-image="${field.key}">
+          </label>
+          ${path ? `<button class="btn ghost danger" type="button" data-action="bg-image-delete" data-key="${field.key}">이미지 삭제</button>` : ''}
+        </div>
+      </div>
+    </div>`;
+}
+
 function themeForm(settings) {
   const saved = settings && settings.theme && typeof settings.theme === 'object' ? settings.theme : {};
   const rows = THEME_FIELDS.map((field) => {
@@ -746,6 +766,9 @@ function themeForm(settings) {
           <button class="btn ghost" type="button" data-action="theme-reset">기본값으로</button>
         </div>
       </form>
+      <h2>배경 이미지</h2>
+      <p class="hint">고르면 바로 올라가서 모두에게 적용됩니다. 색은 이미지가 없을 때 보이는 기본 바탕입니다.</p>
+      <div class="bg-list">${BG_IMAGE_FIELDS.map((field) => bgImageRow(field, saved)).join('')}</div>
     </section>
   `;
 }

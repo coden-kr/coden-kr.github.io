@@ -1,3 +1,6 @@
+import { BG_IMAGE_FIELDS, isSafeImagePath } from './bgimages.js';
+import { heroUrl } from './api.js';
+
 // 관리자가 고르는 사이트 색. site_settings.theme(jsonb)에 저장됩니다.
 export const THEME_FIELDS = [
   { key: 'bg', label: '바탕 배경색', cssVar: '--bg', fallback: '#efe6d6' },
@@ -53,4 +56,19 @@ export function readThemeForm(form) {
     if (isHexColor(value)) theme[field.key] = value.trim().toLowerCase();
   }
   return theme;
+}
+
+export function applyBgImages(theme) {
+  const root = document.documentElement;
+  const saved = theme && typeof theme === 'object' ? theme : {};
+  for (const field of BG_IMAGE_FIELDS) {
+    const path = saved[field.key];
+    if (isSafeImagePath(path)) {
+      root.style.setProperty(field.cssVar, `url("${heroUrl(path)}")`);
+      root.classList.add(field.cls);
+    } else {
+      root.style.removeProperty(field.cssVar);
+      root.classList.remove(field.cls);
+    }
+  }
 }

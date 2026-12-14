@@ -381,6 +381,18 @@ export async function uploadHero(file) {
   return path;
 }
 
+export async function uploadBackground(file, slot) {
+  const sb = db();
+  const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : file.type === 'image/gif' ? 'gif' : 'jpg';
+  const path = `background/${slot}/${crypto.randomUUID()}.${ext}`;
+  const { error } = await sb.storage.from('site-public').upload(path, file, {
+    contentType: file.type || 'image/jpeg',
+    upsert: false,
+  });
+  if (error) throw error;
+  return path;
+}
+
 export async function removeHero(path) {
   if (!path) return;
   const { error } = await db().storage.from('site-public').remove([path]);

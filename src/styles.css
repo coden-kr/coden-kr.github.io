@@ -597,3 +597,62 @@ textarea { min-height: 140px; resize: vertical; line-height: 1.6; }
 .vlist th { color: var(--muted); font-weight: 650; font-size: 0.82rem; }
 .vlist .num { text-align: right; width: 48px; }
 .vlist td.vlast { color: var(--ink-soft); white-space: nowrap; font-size: 0.82rem; }
+
+/* 관리자가 올린 배경 이미지 (없으면 기존 색 그대로) */
+html.has-bg-page body {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--bg) 62%, transparent), color-mix(in srgb, var(--bg) 62%, transparent)),
+    var(--page-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+html.has-bg-sidebar .sidebar {
+  background-color: var(--sidebar);
+  background-image:
+    linear-gradient(rgba(24, 19, 15, 0.72), rgba(24, 19, 15, 0.72)),
+    var(--sidebar-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+html.has-bg-board .board-head {
+  background-color: var(--board-head-bg, color-mix(in srgb, var(--bg) 86%, var(--ink)));
+  background-image:
+    linear-gradient(
+      color-mix(in srgb, var(--board-head-bg, #e0d4bf) 70%, transparent),
+      color-mix(in srgb, var(--board-head-bg, #e0d4bf) 70%, transparent)
+    ),
+    var(--board-head-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.bg-list { display: flex; flex-direction: column; gap: 12px; }
+.bg-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.bg-preview {
+  flex: 0 0 96px;
+  width: 96px;
+  height: 72px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #efe6d6 center / cover no-repeat;
+}
+.bg-preview.empty {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.bg-controls { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.bg-controls .row-actions { margin: 4px 0 0; }
+.bg-hint { margin: 0; }

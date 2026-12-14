@@ -13,7 +13,8 @@ import {
 } from './util.js';
 import { compressImage } from './image.js';
 import { renderApp } from './views.js';
-import { THEME_FIELDS, applyTheme, isHexColor, readThemeForm } from './theme.js';
+import { THEME_FIELDS, applyTheme, applyBgImages, isHexColor, readThemeForm } from './theme.js';
+import { BG_IMAGE_FIELDS, pickBgImages } from './bgimages.js';
 
 const state = {
   configured: false,
@@ -199,6 +200,7 @@ async function refreshShell() {
   if (!state.configured || state.preview) return;
   state.settings = await api.fetchSettings().catch(() => state.settings);
   applyTheme(state.settings?.theme);
+  applyBgImages(state.settings?.theme);
   state.heroSrc = api.heroUrl(state.settings?.hero_image_path);
   if (state.profile) {
     state.profile = (await api.fetchProfile(state.profile.id).catch(() => state.profile)) || state.profile;
@@ -523,18 +525,61 @@ async function saveTheme(theme, message) {
   for (const field of THEME_FIELDS) {
     if (isHexColor(theme?.[field.key])) clean[field.key] = theme[field.key].toLowerCase();
   }
+  // 색을 저장하거나 기본값으로 돌려도 배경 이미지는 그대로 둡니다.
+  Object.assign(clean, pickBgImages(state.settings?.theme));
+  await saveThemeObject(clean, message);
+}
+
+async function saveThemeObject(clean, message) {
   try {
     await api.saveSettings({ theme: clean });
   } catch (error) {
     console.error(error);
     applyTheme(state.settings?.theme);
+    applyBgImages(state.settings?.theme);
     showToast(themeError(error));
     return;
   }
   state.settings = { ...(state.settings || {}), theme: clean };
   applyTheme(clean);
+  applyBgImages(clean);
   await renderRoute();
   showToast(message);
+}
+
+async function uploadBgImage(key, file) {
+  const field = BG_IMAGE_FIELDS.find((item) => item.key === key);
+  if (!field) return;
+  showToast('이미지를 줄이는 중…');
+  const image = await compressImage(file, { maxEdge: 1920, limit: 3 * 1024 * 1024 });
+  const path = await api.uploadBackground(image, key);
+  const theme = { ...(state.settings?.theme && typeof state.settings.theme === 'object' ? state.settings.theme : {}) };
+  const previous = theme[key];
+  theme[key] = path;
+  try {
+    await api.saveSettings({ theme });
+  } catch (error) {
+    await api.removeHero(path).catch(() => {});
+    throw error;
+  }
+  if (previous && previous !== path) await api.removeHero(previous).catch(() => {});
+  state.settings = { ...(state.settings || {}), theme };
+  applyBgImages(theme);
+  await renderRoute();
+  showToast(`${field.label}를 바꿨습니다.`);
+}
+
+async function deleteBgImage(key) {
+  const theme = { ...(state.settings?.theme && typeof state.settings.theme === 'object' ? state.settings.theme : {}) };
+  const previous = theme[key];
+  if (!previous) return;
+  delete theme[key];
+  await api.saveSettings({ theme });
+  await api.removeHero(previous).catch(() => {});
+  state.settings = { ...(state.settings || {}), theme };
+  applyBgImages(theme);
+  await renderRoute();
+  showToast('배경 이미지를 지웠습니다.');
 }
 
 async function moveBoard(id, dir) {
@@ -597,6 +642,13 @@ document.addEventListener('click', (event) => {
     const item = node.closest('li');
     item?.classList.toggle('removed', state.editor.removed.has(id));
     node.textContent = state.editor.removed.has(id) ? '되돌리기' : '빼기';
+    return;
+  }
+  if (action === 'bg-image-delete') {
+    deleteBgImage(node.dataset.key).catch((error) => {
+      console.error(error);
+      showToast(themeError(error));
+    });
     return;
   }
   if (action === 'theme-reset') {
@@ -685,6 +737,17 @@ document.addEventListener('submit', (event) => {
 
 document.addEventListener('change', async (event) => {
   const target = event.target;
+  if (target.matches('input[type="file"][data-bg-image]')) {
+    const file = target.files?.[0];
+    const key = target.dataset.bgImage;
+    target.value = '';
+    if (!file) return;
+    uploadBgImage(key, file).catch((error) => {
+      console.error(error);
+      showToast(humanError(error));
+    });
+    return;
+  }
   if (target.matches('#editor-form select[name="board_id"]')) {
     fillCategories(target.value);
     return;
@@ -822,6 +885,7 @@ async function boot() {
   try {
     state.settings = await api.fetchSettings();
     applyTheme(state.settings?.theme);
+    applyBgImages(state.settings?.theme);
     state.heroSrc = api.heroUrl(state.settings?.hero_image_path);
   } catch (error) {
     console.error(error);
