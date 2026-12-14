@@ -1071,7 +1071,7 @@ exception
     raise notice 'bucket limit columns skipped: %', sqlerrm;
 end $$;
 
-alter table storage.objects enable row level security;
+-- storage.objects already has RLS enabled by Supabase (and postgres is not its owner).
 
 drop policy if exists kh_post_images_select on storage.objects;
 create policy kh_post_images_select on storage.objects
