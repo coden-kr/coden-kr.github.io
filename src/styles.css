@@ -14,6 +14,10 @@
   --sidebar-muted: #cbbfaa;
   --ok: #3d6b4a;
   --warn: #d06a1a;
+  --comment-bg: #e3ecf5;
+  --comment-card: #ffffff;
+  --comment-line: #c5d3e2;
+  --mhead-bg: rgba(239, 230, 214, 0.94);
   --shadow: 0 18px 40px rgba(55, 38, 18, 0.08);
   --tap: 48px;
   color-scheme: light;
@@ -129,7 +133,7 @@ body.drawer-open .backdrop { display: block; }
   gap: 8px;
   min-height: 60px;
   padding: 8px 12px;
-  background: rgba(239, 230, 214, 0.94);
+  background: var(--mhead-bg);
   border-bottom: 1px solid var(--line);
 }
 .mbrand { font-weight: 750; color: var(--ink); font-size: 1.05rem; flex: 1; }
@@ -336,8 +340,56 @@ textarea { min-height: 140px; resize: vertical; line-height: 1.6; }
 }
 .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
-.comments { margin-top: 28px; }
-.comment { padding: 14px 0; border-top: 1px solid var(--line); }
+.comments {
+  margin-top: 28px;
+  padding: 6px 14px 16px;
+  background: var(--comment-bg);
+  border: 1px solid var(--comment-line);
+  border-radius: 18px;
+}
+.comments h2 { margin-top: 12px; }
+.comments form { margin-bottom: 4px; }
+.comments textarea { background: var(--comment-card); border-color: var(--comment-line); }
+.comment {
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: var(--comment-card);
+  border: 1px solid var(--comment-line);
+  border-radius: 14px;
+}
+.comment .row-actions { margin-bottom: 0; }
+.back-row { margin: 18px 0 4px; }
+.back-row .btn {
+  width: 100%;
+  background: var(--paper);
+  border-color: var(--seal);
+  color: var(--seal-dark);
+  font-size: 1.02rem;
+}
+.crumb a { font-weight: 700; }
+.theme-panel { margin-top: 24px; }
+.theme-grid { display: flex; flex-direction: column; gap: 10px; }
+.theme-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.theme-row span { flex: 1; }
+.theme-row input[type="color"] {
+  width: 64px;
+  min-height: 44px;
+  padding: 4px;
+  flex: 0 0 auto;
+}
+.theme-row output {
+  min-width: 5.6em;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
 .comment header { display: flex; justify-content: space-between; gap: 8px; }
 .comment time { color: var(--muted); font-size: 0.86rem; }
 .empty { color: var(--muted); padding: 18px 0; }
@@ -456,7 +508,9 @@ textarea { min-height: 140px; resize: vertical; line-height: 1.6; }
   .plist tr.is-notice { background: #f8efe4; }
   .plist tbody tr:hover { background: rgba(255, 255, 255, 0.7); }
   .post .body, .post-photo { max-width: 720px; }
-  .comments { max-width: 720px; }
+  .comments { max-width: 720px; padding: 8px 20px 20px; }
+  .back-row { max-width: 720px; }
+  .back-row .btn { width: auto; min-width: 180px; }
   .auth-card { margin: 12px auto; }
   .pager { justify-content: flex-start; }
   .mcard {

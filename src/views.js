@@ -1,3 +1,4 @@
+import { THEME_FIELDS, isHexColor } from './theme.js';
 import {
   authorLabel,
   boardHash,
@@ -351,9 +352,11 @@ function postView(state) {
     .map((image) => `<img class="post-photo" src="${esc(image.url)}" alt="">`)
     .join('');
   const comments = data.comments || [];
+  const boardHref = `#/board/${post.board_id || post.board?.id || ''}`;
+  const backHref = state.backHash && state.backHash !== '#' ? state.backHash : boardHref;
   return `
     <article class="post">
-      <p class="crumb"><a href="#/board/${esc(post.board_id || post.board?.id || '')}">${esc(post.board?.name || '목록')}</a></p>
+      <p class="crumb"><a href="${esc(backHref)}">← 목록</a> · <a href="#/board/${esc(post.board_id || post.board?.id || '')}">${esc(post.board?.name || '목록')}</a></p>
       <h1>${badge(post.notice_type)}${esc(post.title)}</h1>
       <p class="post-meta">${esc(authorLabel(post.author))} · ${formatDateTime(post.created_at)} · 조회 ${Number(post.view_count || 0).toLocaleString('ko-KR')}</p>
       ${
@@ -410,6 +413,9 @@ function postView(state) {
         <button class="btn" type="submit">등록</button>
       </form>
     </section>
+    <div class="row-actions back-row">
+      <a class="btn ghost block" href="${esc(backHref)}">← 목록으로</a>
+    </div>
   `;
 }
 
@@ -715,6 +721,32 @@ function adminBoards(state) {
   `;
 }
 
+function themeForm(settings) {
+  const saved = settings && settings.theme && typeof settings.theme === 'object' ? settings.theme : {};
+  const rows = THEME_FIELDS.map((field) => {
+    const value = isHexColor(saved[field.key]) ? String(saved[field.key]).toLowerCase() : field.fallback;
+    return `
+      <label class="theme-row">
+        <span>${esc(field.label)}</span>
+        <input type="color" name="${field.key}" value="${esc(value)}" data-theme-key="${field.key}">
+        <output data-theme-value="${field.key}">${esc(value)}</output>
+      </label>`;
+  }).join('');
+  return `
+    <section class="panel theme-panel">
+      <h2>색 설정</h2>
+      <p class="hint">고르는 즉시 화면에 미리 보입니다. <strong>색 저장</strong>을 눌러야 모두에게 적용됩니다.</p>
+      <form data-form="theme">
+        <div class="theme-grid">${rows}</div>
+        <div class="row-actions">
+          <button class="btn" type="submit">색 저장</button>
+          <button class="btn ghost" type="button" data-action="theme-reset">기본값으로</button>
+        </div>
+      </form>
+    </section>
+  `;
+}
+
 function adminDoor(state) {
   const settings = state.settings || {};
   const src = settings.hero_image_path ? state.heroSrc || '/default-hero.svg' : '/default-hero.svg';
@@ -733,6 +765,7 @@ function adminDoor(state) {
       <p class="hint">이 사진만 로그인하지 않은 사람도 봅니다. 글에 올리는 사진은 비공개입니다.</p>
       <button class="btn" type="submit">대문 저장</button>
     </form>
+    ${themeForm(settings)}
   `;
 }
 

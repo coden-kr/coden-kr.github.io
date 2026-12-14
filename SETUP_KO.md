@@ -191,6 +191,15 @@ where login_id = '여기에_조회된_login_id';
 alter table public.profiles enable trigger profiles_protect;
 ```
 
+## 10-1. 색 설정 기능 켜기 (한 번만)
+
+관리 화면 → **대문** 아래에 **색 설정**이 있습니다. 이 기능을 쓰려면 Supabase **SQL Editor**에서 아래를 한 번 실행합니다. 여러 번 실행해도 괜찮습니다. 실행 전에는 저장할 때 "색 설정을 저장하려면 데이터베이스 업데이트가 필요합니다"라고 나오고, 사이트는 기본 색으로 그대로 동작합니다.
+
+```sql
+alter table public.site_settings add column if not exists theme jsonb not null default '{}'::jsonb;
+grant update (theme) on table public.site_settings to authenticated;
+```
+
 ## 11. 관리 화면에서 할 일
 
 1. **관리 화면 → 게시판**에서 게시판을 만듭니다.

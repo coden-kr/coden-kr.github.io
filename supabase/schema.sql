@@ -142,6 +142,9 @@ create table if not exists public.site_settings (
   constraint site_settings_singleton check (id = 1)
 );
 
+-- 관리자가 고르는 사이트 색 (예: {"bg": "#efe6d6", "comment": "#e3ecf5"})
+alter table public.site_settings add column if not exists theme jsonb not null default '{}'::jsonb;
+
 -- ---------------------------------------------------------------------------
 -- 권한 판단. security definer 라서 RLS 재귀를 피합니다.
 -- ---------------------------------------------------------------------------
@@ -1043,6 +1046,7 @@ grant select, insert, update, delete on table public.comments to authenticated;
 
 grant select on table public.site_settings to anon, authenticated;
 grant update (title, welcome_text, hero_image_path, updated_at) on table public.site_settings to authenticated;
+grant update (theme) on table public.site_settings to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 저장소. 글 사진은 비공개, 대문 사진만 공개.

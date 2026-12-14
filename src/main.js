@@ -13,6 +13,7 @@ import {
 } from './util.js';
 import { compressImage } from './image.js';
 import { renderApp } from './views.js';
+import { THEME_FIELDS, applyTheme, isHexColor, readThemeForm } from './theme.js';
 
 const state = {
   configured: false,
@@ -26,6 +27,7 @@ const state = {
   pageData: null,
   toast: '',
   drawer: false,
+  backHash: '',
   editor: { existing: [], removed: new Set(), files: [] },
 };
 
@@ -187,6 +189,7 @@ async function renderRoute() {
 async function refreshShell() {
   if (!state.configured || state.preview) return;
   state.settings = await api.fetchSettings().catch(() => state.settings);
+  applyTheme(state.settings?.theme);
   state.heroSrc = api.heroUrl(state.settings?.hero_image_path);
   if (state.profile) state.profile = await api.fetchProfile();
   state.boards = canBrowse(state.profile) ? await api.fetchBoards() : [];
@@ -426,6 +429,11 @@ async function handleSubmit(form) {
       await refreshShell();
       await renderRoute();
       showToast('대문을 저장했습니다.');
+      return;
+    }
+    if (kind === 'theme') {
+      await saveTheme(readThemeForm(form), '색을 저장했습니다.');
+      return;
     }
   } catch (error) {
     console.error(error);
@@ -434,6 +442,33 @@ async function handleSubmit(form) {
     form.dataset.busy = '0';
     if (button && button.isConnected) button.disabled = false;
   }
+}
+
+function themeError(error) {
+  const msg = `${error?.message || ''} ${error?.code || ''} ${error?.details || ''}`;
+  if ((/theme/i.test(msg) && /column|schema cache|PGRST204/i.test(msg)) || /permission denied/i.test(msg)) {
+    return '색 설정을 저장하려면 데이터베이스 업데이트가 필요합니다.';
+  }
+  return humanError(error);
+}
+
+async function saveTheme(theme, message) {
+  const clean = {};
+  for (const field of THEME_FIELDS) {
+    if (isHexColor(theme?.[field.key])) clean[field.key] = theme[field.key].toLowerCase();
+  }
+  try {
+    await api.saveSettings({ theme: clean });
+  } catch (error) {
+    console.error(error);
+    applyTheme(state.settings?.theme);
+    showToast(themeError(error));
+    return;
+  }
+  state.settings = { ...(state.settings || {}), theme: clean };
+  applyTheme(clean);
+  await renderRoute();
+  showToast(message);
 }
 
 async function moveBoard(id, dir) {
@@ -496,6 +531,13 @@ document.addEventListener('click', (event) => {
     const item = node.closest('li');
     item?.classList.toggle('removed', state.editor.removed.has(id));
     node.textContent = state.editor.removed.has(id) ? '되돌리기' : '빼기';
+    return;
+  }
+  if (action === 'theme-reset') {
+    saveTheme({}, '기본 색으로 되돌렸습니다.').catch((error) => {
+      console.error(error);
+      showToast(themeError(error));
+    });
     return;
   }
   if (action === 'toggle-comment') {
@@ -605,6 +647,13 @@ document.addEventListener('change', async (event) => {
 
 document.addEventListener('input', (event) => {
   const input = event.target;
+  if (input.matches('input[type="color"][data-theme-key]') && input.form?.dataset.form === 'theme') {
+    const theme = readThemeForm(input.form);
+    applyTheme(theme);
+    const out = input.form.querySelector(`[data-theme-value="${input.dataset.themeKey}"]`);
+    if (out) out.textContent = theme[input.dataset.themeKey] || '';
+    return;
+  }
   if (!input.matches('[data-nick-check]')) return;
   const status = input.form?.querySelector('[data-nick-status]') || document.querySelector('[data-nick-status]');
   if (!status) return;
@@ -641,7 +690,9 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', (event) => {
+  const oldHash = (event.oldURL || '').split('#')[1];
+  if (oldHash !== undefined && /^\/(board\/|boards|$|\?)/.test(oldHash)) state.backHash = `#${oldHash}`;
   state.drawer = false;
   renderRoute();
 });
@@ -658,6 +709,7 @@ async function boot() {
   }
   try {
     state.settings = await api.fetchSettings();
+    applyTheme(state.settings?.theme);
     state.heroSrc = api.heroUrl(state.settings?.hero_image_path);
   } catch (error) {
     console.error(error);
