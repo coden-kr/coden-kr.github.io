@@ -24,7 +24,8 @@ function badge(type) {
 function icons(post) {
   const image = post.images?.length ? '<span class="pico" title="이미지">🖼</span>' : '';
   const video = post.youtube_url ? '<span class="pico" title="동영상">🎬</span>' : '';
-  return image || video ? `<span class="picos">${image}${video}</span>` : '';
+  const file = post.files?.length ? '<span class="pico" title="첨부 파일">📎</span>' : '';
+  return image || video || file ? `<span class="picos">${image}${video}${file}</span>` : '';
 }
 
 function categoryMark(post) {
@@ -346,6 +347,34 @@ function boardView(state) {
   `;
 }
 
+function daysLeft(expiresAt) {
+  const ms = new Date(expiresAt).getTime() - Date.now();
+  return Math.max(0, Math.ceil(ms / 86400000));
+}
+
+function attachmentList(files) {
+  if (!files || !files.length) return '';
+  return `
+    <section class="attachments">
+      <h2>첨부 파일 ${files.length}</h2>
+      <ul class="file-list">
+        ${files
+          .map((file) => {
+            const size = formatBytes(file.size_bytes);
+            if (file.expired) {
+              return `<li class="expired"><span class="fname">📎 ${esc(file.file_name)}</span><span class="fsize">${size} · 기간이 지나 삭제된 파일</span></li>`;
+            }
+            const note = file.expires_at ? ` · ${daysLeft(file.expires_at)}일 후 삭제` : '';
+            const link = file.url
+              ? `<a class="btn ghost" href="${esc(file.url)}" download="${esc(file.file_name)}" rel="noopener">다운로드</a>`
+              : '<span class="fsize">받을 수 없음</span>';
+            return `<li><span class="fname">📎 ${esc(file.file_name)}</span><span class="fsize">${size}${note}</span>${link}</li>`;
+          })
+          .join('')}
+      </ul>
+    </section>`;
+}
+
 function postView(state) {
   const data = state.pageData || {};
   if (data.missing) return '<p class="empty">글을 찾을 수 없습니다.</p>';
@@ -379,6 +408,7 @@ function postView(state) {
           : ''
       }
       <div class="body">${esc(post.body || '')}</div>
+      ${attachmentList(post.files)}
     </article>
     <section class="comments">
       <h2>댓글 ${comments.length}</h2>
@@ -504,6 +534,32 @@ function editorView(state) {
         <label class="file-btn">사진 추가
           <input id="image-input" type="file" accept="image/*" multiple>
         </label>
+      </div>
+      <div class="uploads file-uploads">
+        ${
+          (state.editor?.existingFiles || []).length
+            ? `<ul class="file-list edit" id="old-files">
+                ${(state.editor.existingFiles || [])
+                  .map((file) => {
+                    const gone = state.editor.removedFiles?.has(file.id);
+                    return `<li class="${gone ? 'removed' : ''}"><span class="fname">📎 ${esc(file.file_name)}</span><span class="fsize">${formatBytes(file.size_bytes)}</span><button type="button" data-action="drop-file-existing" data-id="${esc(file.id)}">${gone ? '되돌리기' : '✕'}</button></li>`;
+                  })
+                  .join('')}
+              </ul>`
+            : ''
+        }
+        <ul class="file-list edit" id="new-files">
+          ${(state.editor?.newFiles || [])
+            .map(
+              (file, index) =>
+                `<li><span class="fname">📎 ${esc(file.name)}</span><span class="fsize">${formatBytes(file.size)}${file.size > 10 * 1024 * 1024 ? ' · 10일 뒤 삭제' : ''}</span><button type="button" data-action="drop-file-new" data-index="${index}">✕</button></li>`,
+            )
+            .join('')}
+        </ul>
+        <label class="file-btn">파일 첨부
+          <input id="file-input" type="file" multiple>
+        </label>
+        <p class="hint">파일당 최대 50MB · 10MB 넘는 파일은 10일 뒤 자동 삭제 · 한 글에 5개까지</p>
       </div>
       <div class="form-actions">
         <button class="btn" type="submit">${post ? '저장' : '등록'}</button>

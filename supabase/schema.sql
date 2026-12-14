@@ -1197,4 +1197,28 @@ $$;
 revoke all on function public.record_visit() from public, anon, authenticated;
 grant execute on function public.record_visit() to authenticated;
 
+-- 첨부 파일 (post_files)
+insert into storage.buckets (id, name, public, file_size_limit) values ('post-files', 'post-files', false, 52428800) on conflict (id) do update set public = false, file_size_limit = 52428800;
+create table if not exists public.post_files (id uuid primary key default gen_random_uuid(), post_id uuid not null references public.posts (id) on delete cascade, uploader_id uuid default auth.uid() references public.profiles (id) on delete set null, file_name text not null, size_bytes bigint not null, mime_type text, storage_path text not null, created_at timestamptz not null default now(), expires_at timestamptz, expired boolean not null default false);
+create index if not exists post_files_post_idx on public.post_files (post_id, created_at);
+alter table public.post_files enable row level security;
+create or replace function public.post_files_before_insert() returns trigger language plpgsql security definer set search_path = public as $$ begin if (select count(*) from public.post_files where post_id = new.post_id) >= 5 then raise exception '첨부 파일은 글당 5개까지입니다'; end if; new.uploader_id := coalesce(new.uploader_id, auth.uid()); new.created_at := now(); new.expired := false; new.expires_at := case when new.size_bytes > 10485760 then now() + interval '10 days' else null end; return new; end; $$;
+drop trigger if exists post_files_before_insert on public.post_files;
+create trigger post_files_before_insert before insert on public.post_files for each row execute function public.post_files_before_insert();
+drop policy if exists post_files_select on public.post_files;
+create policy post_files_select on public.post_files for select to authenticated using (exists (select 1 from public.posts p where p.id = post_files.post_id and public.can_see_post(p)));
+drop policy if exists post_files_insert on public.post_files;
+create policy post_files_insert on public.post_files for insert to authenticated with check (public.is_approved() and exists (select 1 from public.posts p where p.id = post_id and public.can_see_post(p) and (p.author_id = auth.uid() or public.is_admin())));
+drop policy if exists post_files_delete on public.post_files;
+create policy post_files_delete on public.post_files for delete to authenticated using (public.is_admin() or exists (select 1 from public.posts p where p.id = post_files.post_id and p.author_id = auth.uid()));
+revoke all on table public.post_files from anon, authenticated, public;
+grant select, insert, delete on table public.post_files to authenticated;
+drop policy if exists kh_post_files_select on storage.objects;
+create policy kh_post_files_select on storage.objects for select to authenticated using (bucket_id = 'post-files' and public.can_read_post_image(name));
+drop policy if exists kh_post_files_insert on storage.objects;
+create policy kh_post_files_insert on storage.objects for insert to authenticated with check (bucket_id = 'post-files' and public.can_write_post_image(name));
+drop policy if exists kh_post_files_delete on storage.objects;
+create policy kh_post_files_delete on storage.objects for delete to authenticated using (bucket_id = 'post-files' and public.can_write_post_image(name));
+create or replace function public.cleanup_post_storage() returns trigger language plpgsql security definer set search_path = public, storage as $$ begin delete from storage.objects where bucket_id in ('post-images', 'post-files') and name like old.id::text || '/%'; return old; end; $$;
+
 notify pgrst, 'reload schema';

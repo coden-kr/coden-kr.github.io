@@ -1,0 +1,68 @@
+name: Delete expired attachments
+
+# 10MB가 넘는 첨부 파일은 올린 뒤 10일이 지나면 파일만 지웁니다. 글은 그대로 남습니다.
+# 매일 04:00 KST(19:00 UTC)에 실행합니다.
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete expired attachments
+        env:
+          SUPABASE_URL: https://gprhxoshnsvyfmsotuyy.supabase.co
+          SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SERVICE_KEY}" ]; then
+            echo "SUPABASE_SERVICE_ROLE_KEY secret is not set yet. Nothing to do."
+            exit 0
+          fi
+          node <<'NODE'
+          const base = process.env.SUPABASE_URL;
+          const key = process.env.SERVICE_KEY;
+          const headers = { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
+          async function call(url, options = {}) {
+            const res = await fetch(url, { ...options, headers: { ...headers, ...(options.headers || {}) } });
+            const text = await res.text();
+            return { ok: res.ok, status: res.status, text };
+          }
+          (async () => {
+            const now = new Date().toISOString();
+            const list = await call(`${base}/rest/v1/post_files?select=id,storage_path&expired=eq.false&size_bytes=gt.10485760&expires_at=lt.${encodeURIComponent(now)}&limit=1000`);
+            if (list.status === 404 || /post_files/.test(list.text) && !list.ok) {
+              console.log('post_files table not found yet. Nothing to do.');
+              return;
+            }
+            if (!list.ok) {
+              console.log(`Could not list attachments (HTTP ${list.status}).`);
+              process.exitCode = 1;
+              return;
+            }
+            const rows = JSON.parse(list.text);
+            let deleted = 0;
+            let failed = 0;
+            for (const row of rows) {
+              if (row.storage_path) {
+                const rm = await call(`${base}/storage/v1/object/post-files`, { method: 'DELETE', body: JSON.stringify({ prefixes: [row.storage_path] }) });
+                if (!rm.ok && rm.status !== 404 && !/not.?found/i.test(rm.text)) {
+                  failed += 1;
+                  continue;
+                }
+              }
+              const mark = await call(`${base}/rest/v1/post_files?id=eq.${row.id}`, { method: 'PATCH', body: JSON.stringify({ expired: true }) });
+              if (mark.ok) deleted += 1; else failed += 1;
+            }
+            console.log(`Expired attachments found: ${rows.length}, marked deleted: ${deleted}, failed: ${failed}`);
+            if (failed) process.exitCode = 1;
+          })().catch((error) => {
+            console.log(`Cleanup failed: ${error && error.name}`);
+            process.exitCode = 1;
+          });
+          NODE

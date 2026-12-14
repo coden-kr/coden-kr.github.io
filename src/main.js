@@ -7,6 +7,8 @@ import {
   canBrowse,
   canonicalYoutube,
   configured,
+  esc,
+  formatBytes,
   humanError,
   loginIdToEmail,
   parseRoute,
@@ -89,7 +91,7 @@ function resetEditor() {
   for (const file of state.editor.files) {
     if (file.previewUrl) URL.revokeObjectURL(file.previewUrl);
   }
-  state.editor = { existing: [], removed: new Set(), files: [] };
+  state.editor = { existing: [], removed: new Set(), files: [], existingFiles: [], removedFiles: new Set(), newFiles: [] };
 }
 
 async function loadRoute(route) {
@@ -100,6 +102,7 @@ async function loadRoute(route) {
     const board = state.boards.find((item) => item.id === route.boardId);
     if (!board) return { missing: true };
     const page = await api.fetchBoardPage(board.id, route.page, 15, route.categoryId);
+    await api.attachFileFlags([...(page.globalNotices || []), ...(page.boardNotices || []), ...(page.posts || [])]);
     return { board, ...page, pageSize: 15 };
   }
   if (route.name === 'post') {
@@ -111,11 +114,12 @@ async function loadRoute(route) {
     } catch (error) {
       console.error(error);
     }
-    const [comments, images] = await Promise.all([
+    const [comments, images, files] = await Promise.all([
       api.fetchComments(post.id),
       api.signImages(post.images),
+      api.fetchPostFiles(post.id).then((rows) => api.signFiles(rows)),
     ]);
-    return { post: { ...post, view_count: viewCount, images }, comments };
+    return { post: { ...post, view_count: viewCount, images, files }, comments };
   }
   if (route.name === 'write' || route.name === 'edit') {
     resetEditor();
@@ -125,6 +129,7 @@ async function loadRoute(route) {
     if (state.profile.role !== 'admin' && post.author_id !== state.profile.id) return { missing: true };
     const images = await api.signImages(post.images);
     state.editor.existing = images;
+    state.editor.existingFiles = await api.fetchPostFiles(post.id);
     return { post: { ...post, images } };
   }
   if (route.name === 'admin') {
@@ -344,6 +349,19 @@ async function saveEditor(form) {
       const compressed = file.compressed || (await compressImage(file));
       await api.uploadPostImage(postId, compressed, order);
       order += 1;
+    }
+    for (const file of state.editor.existingFiles || []) {
+      if (state.editor.removedFiles.has(file.id)) await api.deletePostFile(file);
+    }
+    const pending = state.editor.newFiles || [];
+    for (let i = 0; i < pending.length; i += 1) {
+      showToast(`파일 올리는 중… (${i + 1}/${pending.length})`);
+      try {
+        await api.uploadPostFile(postId, pending[i]);
+      } catch (error) {
+        console.error(error);
+        throw new Error('파일 첨부를 쓰려면 데이터베이스 업데이트가 필요합니다');
+      }
     }
   } catch (error) {
     if (!editing && postId) go(`#/edit/${postId}`);
@@ -582,6 +600,28 @@ async function deleteBgImage(key) {
   showToast('배경 이미지를 지웠습니다.');
 }
 
+function paintFileLists() {
+  const ed = state.editor;
+  const oldBox = document.getElementById('old-files');
+  if (oldBox) {
+    oldBox.innerHTML = (ed.existingFiles || [])
+      .map((file) => {
+        const removed = ed.removedFiles.has(file.id);
+        return `<li class="${removed ? 'removed' : ''}"><span class="fname">📎 ${esc(file.file_name)}</span><span class="fsize">${formatBytes(file.size_bytes)}</span><button type="button" data-action="drop-file-existing" data-id="${esc(file.id)}">${removed ? '되돌리기' : '✕'}</button></li>`;
+      })
+      .join('');
+  }
+  const newBox = document.getElementById('new-files');
+  if (newBox) {
+    newBox.innerHTML = (ed.newFiles || [])
+      .map(
+        (file, index) =>
+          `<li><span class="fname">📎 ${esc(file.name)}</span><span class="fsize">${formatBytes(file.size)}${file.size > 10 * 1024 * 1024 ? ' · 10일 뒤 삭제' : ''}</span><button type="button" data-action="drop-file-new" data-index="${index}">✕</button></li>`,
+      )
+      .join('');
+  }
+}
+
 async function moveBoard(id, dir) {
   const boards = [...state.boards].sort((a, b) => a.sort_order - b.sort_order);
   const index = boards.findIndex((board) => board.id === id);
@@ -626,6 +666,18 @@ document.addEventListener('click', (event) => {
   if (action === 'logout') {
     event.preventDefault();
     api.signOut().catch((error) => showToast(humanError(error)));
+    return;
+  }
+  if (action === 'drop-file-new') {
+    state.editor.newFiles.splice(Number(node.dataset.index), 1);
+    paintFileLists();
+    return;
+  }
+  if (action === 'drop-file-existing') {
+    const id = node.dataset.id;
+    if (state.editor.removedFiles.has(id)) state.editor.removedFiles.delete(id);
+    else state.editor.removedFiles.add(id);
+    paintFileLists();
     return;
   }
   if (action === 'drop-new') {
@@ -746,6 +798,27 @@ document.addEventListener('change', async (event) => {
       console.error(error);
       showToast(humanError(error));
     });
+    return;
+  }
+  if (target.matches('#file-input')) {
+    const picked = [...target.files];
+    target.value = '';
+    const ed = state.editor;
+    ed.newFiles = ed.newFiles || [];
+    ed.removedFiles = ed.removedFiles || new Set();
+    const keptExisting = (ed.existingFiles || []).filter((file) => !ed.removedFiles.has(file.id)).length;
+    for (const file of picked) {
+      if (file.size > 50 * 1024 * 1024) {
+        showToast(`${file.name}: 파일당 최대 50MB까지입니다.`);
+        continue;
+      }
+      if (keptExisting + ed.newFiles.length >= 5) {
+        showToast('첨부 파일은 글당 5개까지입니다.');
+        break;
+      }
+      ed.newFiles.push(file);
+    }
+    paintFileLists();
     return;
   }
   if (target.matches('#editor-form select[name="board_id"]')) {

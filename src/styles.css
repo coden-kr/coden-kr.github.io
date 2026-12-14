@@ -656,3 +656,39 @@ html.has-bg-board .board-head {
 .bg-controls { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .bg-controls .row-actions { margin: 4px 0 0; }
 .bg-hint { margin: 0; }
+
+/* 첨부 파일 */
+.attachments { margin-top: 18px; }
+.attachments h2 { margin: 0 0 8px; }
+.file-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.file-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px 12px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.file-list .fname { flex: 1; min-width: 0; font-weight: 650; overflow-wrap: anywhere; }
+.file-list .fsize { color: var(--muted); font-size: 0.86rem; white-space: nowrap; }
+.file-list .btn { min-height: 40px; padding: 0 12px; }
+.file-list li.expired { opacity: 0.7; background: #f1ece3; }
+.file-list li.expired .fname { text-decoration: line-through; }
+.file-list.edit { margin-bottom: 8px; }
+.file-list.edit:empty { display: none; }
+.file-list li.removed { opacity: 0.45; }
+.file-list li.removed .fname { text-decoration: line-through; }
+.file-list button {
+  min-width: 40px;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+}
+.file-uploads { margin-top: 12px; }
+@media (max-width: 520px) {
+  .file-list li { flex-wrap: wrap; }
+  .file-list .fname { flex-basis: 100%; }
+}

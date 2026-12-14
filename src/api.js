@@ -50,11 +50,11 @@ function mapPost(row) {
 }
 
 const LIST_EMBED =
-  'id, board_id, category_id, author_id, title, youtube_url, notice_type, view_count, created_at, author:profiles!author_id(nickname, real_name), images:post_images(id), category:categories(name)';
+  'id, board_id, category_id, author_id, title, youtube_url, notice_type, view_count, created_at, author:profiles!author_id(nickname, real_name), images:post_images(id), files:post_files(id), category:categories(name)';
 const LIST_PLAIN =
   'id, board_id, category_id, author_id, title, youtube_url, notice_type, view_count, created_at';
 const POST_EMBED =
-  'id, board_id, category_id, author_id, title, body, youtube_url, notice_type, view_count, created_at, updated_at, author:profiles!author_id(nickname, real_name, role), images:post_images(id, storage_path, sort_order), category:categories(name), board:boards(id, name)';
+  'id, board_id, category_id, author_id, title, body, youtube_url, notice_type, view_count, created_at, updated_at, author:profiles!author_id(nickname, real_name, role), images:post_images(id, storage_path, sort_order), files:post_files(id), category:categories(name), board:boards(id, name)';
 
 async function hydrate(rows) {
   const sb = db();
@@ -417,4 +417,76 @@ export async function fetchVisitLog() {
     .order('last_at', { ascending: false });
   if (error) throw error;
   return (data || []).map((row) => ({ ...row, profile: one(row.profile) }));
+}
+
+const FILE_COLUMNS = 'id, post_id, file_name, size_bytes, mime_type, storage_path, created_at, expires_at, expired';
+
+// 표가 아직 없으면(SQL 실행 전) 빈 목록으로 처리합니다.
+export async function fetchPostFiles(postId) {
+  const { data, error } = await db()
+    .from('post_files')
+    .select(FILE_COLUMNS)
+    .eq('post_id', postId)
+    .order('created_at', { ascending: true });
+  if (error) {
+    console.warn('post_files unavailable', error.message);
+    return [];
+  }
+  return data || [];
+}
+
+export async function signFiles(files) {
+  const sb = db();
+  const out = [];
+  for (const file of files || []) {
+    if (file.expired || !file.storage_path) {
+      out.push({ ...file });
+      continue;
+    }
+    const { data, error } = await sb.storage
+      .from('post-files')
+      .createSignedUrl(file.storage_path, 60 * 60, { download: file.file_name || true });
+    out.push({ ...file, url: !error && data?.signedUrl ? data.signedUrl : '' });
+  }
+  return out;
+}
+
+export async function uploadPostFile(postId, file) {
+  const sb = db();
+  const path = `${postId}/${crypto.randomUUID()}`;
+  const { error } = await sb.storage.from('post-files').upload(path, file, {
+    contentType: file.type || 'application/octet-stream',
+    upsert: false,
+  });
+  if (error) throw error;
+  const { error: rowError } = await sb.from('post_files').insert({
+    post_id: postId,
+    file_name: String(file.name || '파일').slice(0, 200),
+    size_bytes: file.size,
+    mime_type: file.type || null,
+    storage_path: path,
+  });
+  if (rowError) {
+    await sb.storage.from('post-files').remove([path]);
+    throw rowError;
+  }
+}
+
+export async function deletePostFile(file) {
+  const sb = db();
+  const { error } = await sb.from('post_files').delete().eq('id', file.id);
+  if (error) throw error;
+  if (file.storage_path && !file.expired) await sb.storage.from('post-files').remove([file.storage_path]);
+}
+
+// 목록의 첨부 아이콘용. 표가 없으면 조용히 넘어갑니다.
+export async function attachFileFlags(posts) {
+  const ids = [...new Set((posts || []).map((post) => post.id).filter(Boolean))];
+  if (!ids.length) return;
+  const missing = (posts || []).some((post) => post.files === undefined);
+  if (!missing) return;
+  const { data, error } = await db().from('post_files').select('post_id').in('post_id', ids);
+  if (error) return;
+  const set = new Set((data || []).map((row) => row.post_id));
+  for (const post of posts) post.files = set.has(post.id) ? [{ id: post.id }] : [];
 }
