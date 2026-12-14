@@ -9,7 +9,7 @@ export function supabase() {
     const { url, anonKey } = window.SITE_CONFIG;
     client = createClient(url, anonKey, {
       auth: {
-        persistSession: true,
+        persistSession: true, // localStorage(기본값)에 저장 → 탭·브라우저를 닫았다 열어도 유지
         autoRefreshToken: true,
         detectSessionInUrl: true,
       },
@@ -114,14 +114,35 @@ export async function fetchSettings() {
   return data;
 }
 
-export async function fetchProfile() {
+// 저장된 세션에서 사용자를 읽습니다(네트워크 요청 없음). 만료됐으면 자동으로 갱신합니다.
+export async function getSessionUser() {
+  const { data, error } = await db().auth.getSession();
+  if (error) throw error;
+  return data.session?.user || null;
+}
+
+export async function fetchProfile(userId) {
   const sb = db();
-  const { data: userData, error: userError } = await sb.auth.getUser();
-  if (userError || !userData.user) return null;
-  const { data, error } = await sb.from('profiles').select('*').eq('id', userData.user.id).maybeSingle();
+  let user = null;
+  let id = userId;
+  if (!id) {
+    user = await getSessionUser();
+    if (!user) return null;
+    id = user.id;
+  }
+  const { data, error } = await sb.from('profiles').select('*').eq('id', id).maybeSingle();
   if (error) throw error;
   if (!data) return null;
-  return { ...data, email: userData.user.email };
+  return { ...data, email: user?.email };
+}
+
+export async function fetchPendingCount() {
+  const { count, error } = await db()
+    .from('profiles')
+    .select('id', { count: 'exact', head: true })
+    .eq('role', 'pending');
+  if (error) throw error;
+  return count || 0;
 }
 
 export async function fetchBoards() {

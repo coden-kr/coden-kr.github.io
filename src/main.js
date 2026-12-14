@@ -27,6 +27,7 @@ const state = {
   pageData: null,
   toast: '',
   drawer: false,
+  pendingCount: 0,
   backHash: '',
   editor: { existing: [], removed: new Set(), files: [] },
 };
@@ -191,20 +192,75 @@ async function refreshShell() {
   state.settings = await api.fetchSettings().catch(() => state.settings);
   applyTheme(state.settings?.theme);
   state.heroSrc = api.heroUrl(state.settings?.hero_image_path);
-  if (state.profile) state.profile = await api.fetchProfile();
+  if (state.profile) {
+    state.profile = (await api.fetchProfile(state.profile.id).catch(() => state.profile)) || state.profile;
+    writeProfileCache(state.profile);
+  }
+  await refreshPendingCount();
   state.boards = canBrowse(state.profile) ? await api.fetchBoards() : [];
+}
+
+async function refreshPendingCount() {
+  if (state.profile?.role !== 'admin' || !state.configured) {
+    state.pendingCount = 0;
+    return;
+  }
+  try {
+    state.pendingCount = await api.fetchPendingCount();
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+const PROFILE_CACHE_KEY = 'coden-kr-profile-cache';
+
+function readProfileCache(userId) {
+  try {
+    const cached = JSON.parse(localStorage.getItem(PROFILE_CACHE_KEY) || 'null');
+    return cached && cached.id === userId ? cached : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeProfileCache(profile) {
+  try {
+    if (profile) localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(profile));
+    else localStorage.removeItem(PROFILE_CACHE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 async function applySession(session) {
   const nextId = session?.user?.id || null;
-  if (nextId === appliedUserId && state.profile) return;
+  if (nextId === appliedUserId && (state.profile || !nextId)) return;
   appliedUserId = nextId;
   state.session = session;
   state.profile = null;
   state.boards = [];
+  state.pendingCount = 0;
+  if (!session) writeProfileCache(null);
   if (session && state.configured) {
-    state.profile = await api.fetchProfile();
-    if (canBrowse(state.profile)) state.boards = await api.fetchBoards();
+    // 프로필을 못 불러오면(일시적 네트워크 오류 등) 로그아웃으로 처리하지 않고 다시 시도합니다.
+    for (let attempt = 0; attempt < 3 && !state.profile; attempt += 1) {
+      try {
+        state.profile = await api.fetchProfile(nextId);
+        if (!state.profile) break;
+      } catch (error) {
+        console.error(error);
+        if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+      }
+    }
+    if (state.profile) {
+      writeProfileCache(state.profile);
+    } else {
+      // 네트워크 문제로 못 불러왔으면 마지막으로 확인된 내 프로필로 로그인 상태를 유지합니다.
+      state.profile = readProfileCache(nextId);
+      appliedUserId = undefined; // 다음 기회에 다시 불러오도록
+    }
+    if (canBrowse(state.profile)) state.boards = await api.fetchBoards().catch(() => state.boards);
+    await refreshPendingCount();
   }
   await renderRoute();
 }
@@ -357,6 +413,7 @@ async function handleSubmit(form) {
     }
     if (kind === 'approve') {
       await api.approveMember(form.dataset.id, data.get('group'));
+      await refreshPendingCount();
       await renderRoute();
       showToast('승인했습니다.');
       return;
@@ -568,12 +625,14 @@ document.addEventListener('click', (event) => {
     }
     if (action === 'reject') {
       await api.rejectMember(node.dataset.id);
+      await refreshPendingCount();
       await renderRoute();
       showToast('거절했습니다.');
       return;
     }
     if (action === 'remove-member') {
       await api.removeMember(node.dataset.id);
+      await refreshPendingCount();
       await renderRoute();
       showToast('회원을 삭제했습니다.');
       return;
@@ -714,14 +773,116 @@ async function boot() {
   } catch (error) {
     console.error(error);
   }
-  api.supabase().auth.onAuthStateChange((_event, session) => {
+  const auth = api.supabase().auth;
+  auth.onAuthStateChange((event, session) => {
     setTimeout(() => {
-      applySession(session).catch((error) => {
+      if (event === 'SIGNED_IN') markActivity(true);
+      handleSession(session).catch((error) => {
         console.error(error);
         showToast(humanError(error));
       });
     }, 0);
   });
+  startIdleWatch();
+}
+
+// ---------------------------------------------------------------------------
+// 로그인 유지: 3시간 동안 사용하지 않으면 로그아웃합니다.
+// 세션 자체는 localStorage에 저장되어 탭·브라우저를 닫았다 열어도 남습니다.
+// ---------------------------------------------------------------------------
+const IDLE_LIMIT_MS = 3 * 60 * 60 * 1000;
+const ACTIVITY_KEY = 'coden-kr-last-activity';
+let lastMarked = 0;
+
+function readActivity() {
+  try {
+    return Number(localStorage.getItem(ACTIVITY_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function markActivity(force = false) {
+  const now = Date.now();
+  if (!force && now - lastMarked < 15000) return;
+  lastMarked = now;
+  try {
+    localStorage.setItem(ACTIVITY_KEY, String(now));
+  } catch {
+    // 저장소를 쓸 수 없으면 무시
+  }
+}
+
+function idleExpired() {
+  const last = readActivity();
+  return last > 0 && Date.now() - last > IDLE_LIMIT_MS;
+}
+
+async function handleSession(session) {
+  if (session && idleExpired()) {
+    await idleSignOut();
+    return;
+  }
+  if (session && !readActivity()) markActivity(true);
+  await applySession(session);
+}
+
+async function idleSignOut() {
+  try {
+    localStorage.removeItem(ACTIVITY_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    await api.signOut();
+  } catch (error) {
+    console.error(error);
+  }
+  await applySession(null);
+  showToast('3시간 동안 사용하지 않아 로그아웃되었습니다.');
+}
+
+async function checkIdle() {
+  if (!state.configured || state.preview || !state.session) return;
+  if (idleExpired()) {
+    await idleSignOut();
+    return;
+  }
+  // 백그라운드에 있는 동안 멈췄던 토큰 갱신을 다시 확인합니다.
+  try {
+    await api.supabase().auth.getSession();
+  } catch (error) {
+    console.error(error);
+  }
+  if (state.session && (!state.profile || appliedUserId === undefined)) {
+    appliedUserId = undefined;
+    await applySession(state.session).catch((error) => console.error(error));
+  }
+}
+
+function startIdleWatch() {
+  const onActivity = () => {
+    if (!state.session) return;
+    if (idleExpired()) {
+      idleSignOut().catch((error) => console.error(error));
+      return;
+    }
+    markActivity();
+  };
+  for (const type of ['pointerdown', 'keydown', 'touchstart', 'scroll']) {
+    window.addEventListener(type, onActivity, { passive: true, capture: true });
+  }
+  window.addEventListener('hashchange', onActivity);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkIdle().catch((error) => console.error(error));
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) checkIdle().catch((error) => console.error(error));
+  });
+  window.addEventListener('focus', () => checkIdle().catch((error) => console.error(error)));
+  setInterval(() => {
+    if (document.visibilityState === 'visible') checkIdle().catch((error) => console.error(error));
+  }, 60000);
 }
 
 boot();

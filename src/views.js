@@ -175,7 +175,7 @@ export function renderApp(state) {
         }
         ${
           state.profile?.role === 'admin'
-            ? `<p class="nav-label">관리</p><a class="nav-link ${state.route.name === 'admin' ? 'active' : ''}" href="#/admin/members">관리 화면</a>`
+            ? `<p class="nav-label">관리</p><a class="nav-link ${state.route.name === 'admin' ? 'active' : ''}" href="#/admin/members"><span>관리 화면</span>${state.pendingCount > 0 ? `<span class="nav-badge" aria-label="승인 대기 ${state.pendingCount}명">${state.pendingCount}</span>` : ''}</a>`
             : ''
         }
       </nav>
@@ -214,7 +214,10 @@ function homeView(state) {
       : 'Supabase를 연결하면 이 글과 사진을 관리 화면에서 바꿀 수 있습니다.');
   const src = settings?.hero_image_path ? state.heroSrc || '/default-hero.svg' : '/default-hero.svg';
   let note = '';
-  if (state.profile?.role === 'pending') {
+  const pending = Number(state.pendingCount) || 0;
+  if (state.profile?.role === 'admin' && pending > 0) {
+    note = `<a class="banner pending-note" href="#/admin/members"><strong>가입 승인 대기 ${pending}명</strong><span>눌러서 승인하기 →</span></a>`;
+  } else if (state.profile?.role === 'pending') {
     note = '<p class="banner">가입은 되었습니다. 관리자가 승인한 뒤에 게시판이 열립니다.</p>';
   } else if (state.profile?.role === 'rejected') {
     note = '<p class="banner bad">가입이 거절되었습니다. 관리자에게 문의해 주세요.</p>';
