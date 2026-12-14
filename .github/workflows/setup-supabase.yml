@@ -2,7 +2,7 @@ name: setup-supabase (one-time)
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   setup:
     runs-on: ubuntu-latest
@@ -33,4 +33,17 @@ jobs:
           case "$CODE" in 2*) ;; *) exit 1;; esac
           ANON=$(curl -sf -H "$H" "$API/projects/$REF/api-keys" | jq -r '.[]|select(.name=="anon")|.api_key')
           echo "SITE_URL=https://$REF.supabase.co"
-          echo "SITE_ANON=$ANON"
+          test -n "$ANON" && test "$ANON" != "null"
+          cat > public/config.js <<CFG
+// Supabase 연결 설정 (setup-supabase 워크플로가 자동으로 채움)
+// anon 키는 공개되어도 됩니다. service_role 키는 절대 넣지 마세요.
+window.SITE_CONFIG = {
+  url: "https://$REF.supabase.co",
+  anonKey: "$ANON",
+};
+CFG
+          git config user.name coden-kr
+          git config user.email coden-kr@users.noreply.github.com
+          git add public/config.js
+          git commit -m "Fill Supabase config" || echo "config unchanged"
+          git push
