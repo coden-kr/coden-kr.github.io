@@ -267,6 +267,7 @@ textarea { min-height: 140px; resize: vertical; line-height: 1.6; }
   display: block;
 }
 .welcome, .body { white-space: pre-wrap; line-height: 1.75; font-size: 1.05rem; overflow-wrap: anywhere; }
+.post .body { min-height: 170px; }
 .home-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; }
 .auth-card { max-width: 460px; }
 .nick-status { min-height: 1.3em; margin: -4px 0 0; font-size: 0.92rem; }
