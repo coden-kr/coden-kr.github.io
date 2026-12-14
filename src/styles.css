@@ -564,3 +564,18 @@ textarea { min-height: 140px; resize: vertical; line-height: 1.6; }
   align-items: center;
   justify-content: center;
 }
+
+/* 게시판 머리 영역: 목록과 바탕색·구분선으로 분리 */
+.board-head {
+  padding: 14px 14px 16px;
+  background: var(--board-head-bg, color-mix(in srgb, var(--bg) 86%, var(--ink)));
+  border: 1px solid var(--board-divider, var(--line));
+  border-radius: 16px;
+  margin-bottom: 0;
+}
+.board-head .lead { margin-bottom: 0; }
+.board-head + .chips {
+  border-top: 2px solid var(--board-divider, #cdbfa8);
+  margin-top: 14px;
+  padding-top: 14px;
+}

@@ -5,6 +5,8 @@ export const THEME_FIELDS = [
   { key: 'seal', label: '강조·버튼 색', cssVar: '--seal', fallback: '#9d2d2b' },
   { key: 'paper', label: '글·카드 배경색 (PC)', cssVar: '--paper', fallback: '#f7f1e6' },
   { key: 'comment', label: '댓글란 배경색', cssVar: '--comment-bg', fallback: '#e3ecf5' },
+  { key: 'boardHead', label: '게시판 머리 배경색', cssVar: '--board-head-bg', fallback: '#e0d4bf' },
+  { key: 'divider', label: '게시판 구분선 색', cssVar: '--board-divider', fallback: '#cdbfa8' },
 ];
 
 export function isHexColor(value) {
