@@ -791,6 +791,7 @@ function adminNav(section) {
     ['boards', '게시판'],
     ['door', '대문'],
     ['usage', '용량'],
+    ['visits', '방문'],
   ];
   return `
     <nav class="admin-nav" aria-label="관리">
@@ -804,11 +805,71 @@ function adminNav(section) {
   `;
 }
 
+function kstDay(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+
+function adminVisits(state) {
+  const data = state.pageData || {};
+  if (data.visitsMissing || !Array.isArray(data.visits)) {
+    return `${adminNav('visits')}<h1>방문</h1><p class="banner">방문 통계를 쓰려면 데이터베이스 업데이트가 필요합니다.</p>`;
+  }
+  const today = kstDay();
+  const byUser = new Map();
+  let todayVisits = 0;
+  const todayUsers = new Set();
+  for (const row of data.visits) {
+    const visits = Number(row.visits) || 0;
+    const entry = byUser.get(row.user_id) || { profile: row.profile, today: 0, total: 0, last: null };
+    entry.total += visits;
+    if (row.day === today) {
+      entry.today += visits;
+      todayVisits += visits;
+      if (visits > 0) todayUsers.add(row.user_id);
+    }
+    if (!entry.last || new Date(row.last_at) > new Date(entry.last)) entry.last = row.last_at;
+    if (!entry.profile && row.profile) entry.profile = row.profile;
+    byUser.set(row.user_id, entry);
+  }
+  const list = [...byUser.values()].sort(
+    (a, b) => b.today - a.today || new Date(b.last || 0) - new Date(a.last || 0),
+  );
+  const rows = list
+    .map(
+      (entry) => `
+      <tr>
+        <td>${esc(entry.profile ? authorLabel(entry.profile) : '알 수 없음')}</td>
+        <td class="num">${entry.today}</td>
+        <td class="num">${entry.total}</td>
+        <td class="vlast">${entry.last ? formatDateTime(entry.last) : '-'}</td>
+      </tr>`,
+    )
+    .join('');
+  return `
+    ${adminNav('visits')}
+    <h1>방문</h1>
+    <p class="lead">오늘(${esc(today.replace(/-/g, '.'))}, 한국 시간) 기준입니다. 사이트를 새로 열거나 30분 넘게 쉬었다 돌아오면 방문 1회로 셉니다.</p>
+    <div class="visit-summary">
+      <div class="visit-stat"><span>오늘 방문한 회원</span><strong>${todayUsers.size}명</strong></div>
+      <div class="visit-stat"><span>오늘 방문 횟수</span><strong>${todayVisits}회</strong></div>
+    </div>
+    ${
+      list.length
+        ? `<table class="vlist">
+            <thead><tr><th>회원</th><th class="num">오늘</th><th class="num">누적</th><th>마지막 방문</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>`
+        : '<p class="empty">아직 방문 기록이 없습니다.</p>'
+    }
+  `;
+}
+
 function adminView(state) {
   const section = state.route.adminSection || 'members';
   if (section === 'boards') return adminBoards(state);
   if (section === 'door') return adminDoor(state);
   if (section === 'usage') return adminUsage(state);
+  if (section === 'visits') return adminVisits(state);
   return adminMembers(state);
 }
 

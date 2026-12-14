@@ -392,3 +392,17 @@ export async function fetchUsage() {
   if (error) throw error;
   return data;
 }
+
+export async function recordVisit() {
+  const { error } = await db().rpc('record_visit');
+  if (error) throw error;
+}
+
+export async function fetchVisitLog() {
+  const { data, error } = await db()
+    .from('visit_log')
+    .select('user_id, day, visits, last_at, profile:profiles!user_id(nickname, real_name, role)')
+    .order('last_at', { ascending: false });
+  if (error) throw error;
+  return (data || []).map((row) => ({ ...row, profile: one(row.profile) }));
+}

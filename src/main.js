@@ -127,6 +127,14 @@ async function loadRoute(route) {
     return { post: { ...post, images } };
   }
   if (route.name === 'admin') {
+    if (route.adminSection === 'visits') {
+      try {
+        return { visits: await api.fetchVisitLog() };
+      } catch (error) {
+        console.error(error);
+        return { visitsMissing: true };
+      }
+    }
     if (route.adminSection === 'usage') return { usage: await api.fetchUsage() };
     if (route.adminSection === 'members' || !route.adminSection) return { members: await api.fetchMembers() };
     return null;
@@ -261,6 +269,7 @@ async function applySession(session) {
     }
     if (canBrowse(state.profile)) state.boards = await api.fetchBoards().catch(() => state.boards);
     await refreshPendingCount();
+    maybeRecordVisit();
   }
   await renderRoute();
 }
@@ -757,6 +766,50 @@ window.addEventListener('hashchange', (event) => {
 });
 window.addEventListener('resize', syncDrawer);
 
+// ---------------------------------------------------------------------------
+// 방문 기록: 사이트를 새로 열었을 때, 또는 30분 넘게 쓰지 않다 돌아왔을 때 1번 셉니다.
+// ---------------------------------------------------------------------------
+const VISIT_IDLE_MS = 30 * 60 * 1000;
+const VISIT_KEY = 'coden-kr-last-visit';
+let visitChecked = false;
+const VISIT_SESSION_KEY = 'coden-kr-visit-session';
+
+function readLastVisit() {
+  try {
+    return Number(localStorage.getItem(VISIT_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLastVisit() {
+  try {
+    localStorage.setItem(VISIT_KEY, String(Date.now()));
+  } catch {
+    // ignore
+  }
+}
+
+function maybeRecordVisit(returning = false) {
+  if (!state.configured || state.preview || !canBrowse(state.profile)) return;
+  const last = readLastVisit();
+  const idleLong = !last || Date.now() - last > VISIT_IDLE_MS;
+  let newSession = false;
+  try {
+    newSession = !sessionStorage.getItem(VISIT_SESSION_KEY);
+    sessionStorage.setItem(VISIT_SESSION_KEY, '1');
+  } catch {
+    newSession = !visitChecked;
+  }
+  const shouldCount = returning ? idleLong : newSession || idleLong;
+  visitChecked = true;
+  writeLastVisit(); // 사용 중이면 마지막 사용 시각을 계속 갱신
+  if (!shouldCount) return;
+  api.recordVisit().catch(() => {
+    // 표/함수가 아직 없으면 조용히 넘어갑니다.
+  });
+}
+
 async function boot() {
   state.configured = configured();
   state.loading = true;
@@ -868,13 +921,19 @@ function startIdleWatch() {
       return;
     }
     markActivity();
+    if (canBrowse(state.profile)) writeLastVisit();
   };
   for (const type of ['pointerdown', 'keydown', 'touchstart', 'scroll']) {
     window.addEventListener(type, onActivity, { passive: true, capture: true });
   }
   window.addEventListener('hashchange', onActivity);
+  window.addEventListener('hashchange', () => maybeRecordVisit(true));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') checkIdle().catch((error) => console.error(error));
+    if (document.visibilityState === 'visible') {
+      checkIdle()
+        .then(() => maybeRecordVisit(true))
+        .catch((error) => console.error(error));
+    }
   });
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) checkIdle().catch((error) => console.error(error));

@@ -579,3 +579,21 @@ textarea { min-height: 140px; resize: vertical; line-height: 1.6; }
   margin-top: 14px;
   padding-top: 14px;
 }
+
+.visit-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0 16px; }
+.visit-stat {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.visit-stat span { color: var(--muted); font-size: 0.88rem; }
+.visit-stat strong { font-size: 1.5rem; }
+.vlist { width: 100%; border-collapse: collapse; background: white; border-radius: 14px; overflow: hidden; }
+.vlist th, .vlist td { text-align: left; padding: 11px 8px; border-bottom: 1px solid var(--line); font-size: 0.92rem; }
+.vlist th { color: var(--muted); font-weight: 650; font-size: 0.82rem; }
+.vlist .num { text-align: right; width: 48px; }
+.vlist td.vlast { color: var(--ink-soft); white-space: nowrap; font-size: 0.82rem; }

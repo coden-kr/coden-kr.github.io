@@ -200,6 +200,58 @@ alter table public.site_settings add column if not exists theme jsonb not null d
 grant update (theme) on table public.site_settings to authenticated;
 ```
 
+## 10-2. 방문 통계 켜기 (한 번만)
+
+관리 화면 → **방문**에서 오늘 방문한 회원 수, 오늘 방문 횟수, 회원별 방문 기록을 봅니다. 쓰려면 Supabase **SQL Editor**에서 `supabase/schema.sql`의 "방문 통계" 부분과 같은 아래 SQL을 한 번 실행합니다. 여러 번 실행해도 괜찮습니다.
+
+```sql
+-- ---------------------------------------------------------------------------
+-- 방문 통계. 회원별·날짜별(한국 시간) 방문 횟수.
+-- ---------------------------------------------------------------------------
+
+create table if not exists public.visit_log (
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  day date not null,
+  visits integer not null default 0,
+  last_at timestamptz not null default now(),
+  primary key (user_id, day)
+);
+
+alter table public.visit_log enable row level security;
+
+drop policy if exists visit_log_select on public.visit_log;
+create policy visit_log_select on public.visit_log
+  for select to authenticated
+  using (public.is_admin());
+
+revoke all on table public.visit_log from anon, authenticated, public;
+grant select on table public.visit_log to authenticated;
+
+create or replace function public.record_visit()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  d date := (now() at time zone 'Asia/Seoul')::date;
+begin
+  if auth.uid() is null or not public.is_approved() then
+    return;
+  end if;
+  insert into public.visit_log as v (user_id, day, visits, last_at)
+  values (auth.uid(), d, 1, now())
+  on conflict (user_id, day)
+  do update set visits = v.visits + 1, last_at = now();
+end;
+$$;
+
+revoke all on function public.record_visit() from public, anon, authenticated;
+grant execute on function public.record_visit() to authenticated;
+
+notify pgrst, 'reload schema';
+```
+
 ## 11. 관리 화면에서 할 일
 
 1. **관리 화면 → 게시판**에서 게시판을 만듭니다.
