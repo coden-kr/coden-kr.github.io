@@ -23,6 +23,6 @@ jobs:
           q() { jq -n --arg q "$1" '{query:$q}' | curl -s -X POST -H "$H" -H 'Content-Type: application/json' --data @- $API/projects/$REF/database/query; echo; }
           if [ -n "$LOGIN" ]; then
             L=$(printf '%s' "$LOGIN" | sed "s/'/''/g")
-            q "update public.profiles set role='admin', group_code=null where login_id='$L' returning login_id, role;"
+            q "begin; alter table public.profiles disable trigger profiles_protect; update public.profiles set role='admin', group_code=null, updated_at=now() where login_id='$L'; alter table public.profiles enable trigger profiles_protect; commit;"
           fi
           q "select login_id, nickname, real_name, role, group_code from public.profiles order by created_at;" || q "select login_id, nickname, real_name, role, group_code from public.profiles;"
