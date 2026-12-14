@@ -102,8 +102,9 @@ export function authorLabel(author) {
   return `${author.nickname}(${author.real_name || ''})`;
 }
 
-export function roleLabel(profile) {
+export function roleLabel(profile, viewer = profile) {
   if (!profile) return '';
+  if (profile.role === 'member' && viewer?.role !== 'admin') return '회원';
   if (profile.role === 'admin') return '관리자';
   if (profile.role === 'pending') return '승인 대기';
   if (profile.role === 'rejected') return '가입 거절';

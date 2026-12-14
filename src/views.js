@@ -585,7 +585,7 @@ function memberCard(member, selfId) {
     <article class="mcard">
       <div>
         <strong>${esc(member.nickname)}(${esc(member.real_name)})</strong>
-        <span class="badge ${member.role === 'pending' ? '' : member.role === 'admin' ? 'brass' : 'quiet'}">${esc(roleLabel(member))}</span>
+        <span class="badge ${member.role === 'pending' ? '' : member.role === 'admin' ? 'brass' : 'quiet'}">${esc(roleLabel(member, { role: 'admin' }))}</span>
         <p class="meta">${esc(login)} · ${formatDate(member.created_at)}</p>
       </div>
       <div class="mcard-forms">
