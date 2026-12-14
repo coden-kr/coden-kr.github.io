@@ -692,3 +692,44 @@ html.has-bg-board .board-head {
   .file-list li { flex-wrap: wrap; }
   .file-list .fname { flex-basis: 100%; }
 }
+
+/* 본문 편집기: 글 칸 사이에 사진 */
+.body-field { display: flex; flex-direction: column; gap: 6px; }
+.body-field .field-label { font-weight: 600; }
+.body-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 170px;
+  border: 1px solid #d9cdb8;
+  background: white;
+  border-radius: 12px;
+  padding: 8px;
+}
+.body-editor:focus-within { border-color: #b89b6a; }
+.body-editor textarea.body-part {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 8px;
+  min-height: 52px;
+  resize: none;
+  overflow: hidden;
+  line-height: 1.6;
+}
+.body-editor textarea.body-part:first-child { min-height: 120px; }
+.body-editor textarea.body-part:focus { outline: 2px solid #e3d3b3; outline-offset: -2px; }
+.inline-photo { margin: 2px 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.inline-photo img { display: block; max-width: 100%; max-height: 420px; border-radius: 12px; background: #eee; }
+.inline-remove {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid #e0b4b4;
+  border-radius: 10px;
+  background: #fff5f5;
+  color: #a33;
+  font: inherit;
+}
+.post-flow { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; min-height: 170px; }
+.post-flow .flow-text { margin: 0; }
+.post-flow .post-photo { margin: 2px 0; }

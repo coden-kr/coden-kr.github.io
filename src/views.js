@@ -1,6 +1,7 @@
 import { THEME_FIELDS, isHexColor } from './theme.js';
 import { BG_IMAGE_FIELDS, isSafeImagePath } from './bgimages.js';
 import { heroUrl } from './api.js';
+import { layoutForView, blocksForEdit } from './inline.js';
 import {
   authorLabel,
   boardHash,
@@ -381,10 +382,15 @@ function postView(state) {
   const post = data.post;
   const mine = state.profile && (state.profile.role === 'admin' || state.profile.id === post.author_id);
   const embed = youtubeEmbed(post.youtube_url);
-  const images = (post.images || [])
-    .filter((image) => image.url)
-    .map((image) => `<img class="post-photo" src="${esc(image.url)}" alt="">`)
-    .join('');
+  const photoTag = (image) => (image.url ? `<img class="post-photo" src="${esc(image.url)}" alt="">` : '');
+  const layout = layoutForView(post.body || '', post.images || []);
+  const images = layout.top.map(photoTag).join('');
+  // 본문 속 사진 표시([[img:...]])가 있으면 글과 사진을 적힌 순서대로 섞어서 보여 줍니다.
+  const bodyHtml = layout.inline
+    ? `<div class="post-flow">${layout.flow
+        .map((seg) => (seg.type === 'image' ? photoTag(seg.image) : seg.text.trim() ? `<div class="body flow-text">${esc(seg.text)}</div>` : ''))
+        .join('')}</div>`
+    : `<div class="body">${esc(post.body || '')}</div>`;
   const comments = data.comments || [];
   const boardHref = `#/board/${post.board_id || post.board?.id || ''}`;
   const backHref = state.backHash && state.backHash !== '#' ? state.backHash : boardHref;
@@ -407,7 +413,7 @@ function postView(state) {
           ? `<div class="video"><iframe src="${embed}" title="유튜브 영상" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>`
           : ''
       }
-      <div class="body">${esc(post.body || '')}</div>
+      ${bodyHtml}
       ${attachmentList(post.files)}
     </article>
     <section class="comments">
@@ -467,8 +473,6 @@ function editorView(state) {
   const boardId = post?.board_id || state.route.boardId || boards[0].id;
   const board = boards.find((item) => item.id === boardId) || boards[0];
   const categories = board.categories || [];
-  const existing = state.editor?.existing || [];
-  const removed = state.editor?.removed || new Set();
   return `
     <h1>${post ? '글 수정' : '글쓰기'}</h1>
     <form id="editor-form" data-form="editor" data-id="${post ? esc(post.id) : ''}">
@@ -496,9 +500,11 @@ function editorView(state) {
       <label>제목
         <input name="title" required maxlength="120" value="${esc(post?.title || '')}">
       </label>
-      <label>내용
-        <textarea name="body" maxlength="20000" rows="10">${esc(post?.body || '')}</textarea>
-      </label>
+      <div class="body-field">
+        <span class="field-label" id="body-label">내용</span>
+        <div class="body-editor" id="body-editor" role="group" aria-labelledby="body-label">${editorBlocks(state, post)}</div>
+        <p class="hint">글 칸을 누른 뒤 <strong>사진 추가</strong>를 누르면 커서 자리에 사진이 들어갑니다. 사진 사이사이에 글을 쓸 수 있고, 사진 아래 <strong>사진 빼기</strong>로 지웁니다.</p>
+      </div>
       <label>유튜브 주소
         <input name="youtube" value="${esc(post?.youtube_url || '')}" placeholder="https://www.youtube.com/watch?v=...">
       </label>
@@ -515,22 +521,6 @@ function editorView(state) {
       }
       <div class="uploads">
         <p class="hint">사진은 올리기 전에 가로·세로 1600px 이하로 줄입니다. 한 글에 8장까지, 영상 파일은 올리지 않습니다.</p>
-        ${
-          existing.length
-            ? `<ul class="thumbs" id="old-previews">
-                ${existing
-                  .map(
-                    (image) => `
-                    <li class="${removed.has(image.id) ? 'removed' : ''}" data-image="${esc(image.id)}">
-                      <img src="${esc(image.url || '/default-hero.svg')}" alt="">
-                      <button type="button" data-action="drop-existing" data-id="${esc(image.id)}">${removed.has(image.id) ? '되돌리기' : '빼기'}</button>
-                    </li>`,
-                  )
-                  .join('')}
-              </ul>`
-            : ''
-        }
-        <ul class="thumbs" id="new-previews"></ul>
         <label class="file-btn">사진 추가
           <input id="image-input" type="file" accept="image/*" multiple>
         </label>
@@ -552,14 +542,14 @@ function editorView(state) {
           ${(state.editor?.newFiles || [])
             .map(
               (file, index) =>
-                `<li><span class="fname">📎 ${esc(file.name)}</span><span class="fsize">${formatBytes(file.size)}${file.size > 10 * 1024 * 1024 ? ' · 10일 뒤 삭제' : ''}</span><button type="button" data-action="drop-file-new" data-index="${index}">✕</button></li>`,
+                `<li><span class="fname">📎 ${esc(file.name)}</span><span class="fsize">${formatBytes(file.size)}${file.size > 10 * 1024 * 1024 ? ' · 30일 뒤 삭제' : ''}</span><button type="button" data-action="drop-file-new" data-index="${index}">✕</button></li>`,
             )
             .join('')}
         </ul>
         <label class="file-btn">파일 첨부
           <input id="file-input" type="file" multiple>
         </label>
-        <p class="hint">파일당 최대 50MB · 10MB 넘는 파일은 10일 뒤 자동 삭제 · 한 글에 5개까지</p>
+        <p class="hint">파일당 최대 50MB · 10MB 넘는 파일은 30일 뒤 자동 삭제 · 한 글에 5개까지</p>
       </div>
       <div class="form-actions">
         <button class="btn" type="submit">${post ? '저장' : '등록'}</button>
@@ -567,6 +557,21 @@ function editorView(state) {
       </div>
     </form>
   `;
+}
+
+function editorBlocks(state, post) {
+  const blocks = state.editor?.blocks || blocksForEdit(post?.body || '', state.editor?.existing || []);
+  return blocks
+    .map((block, index) => {
+      if (block.type === 'text') {
+        return `<textarea class="body-part" data-block="${index}" rows="2" maxlength="20000" aria-label="내용" placeholder="${index === 0 ? '내용을 입력하세요' : '여기에 글을 쓸 수 있어요'}">${esc(block.text || '')}</textarea>`;
+      }
+      return `<figure class="inline-photo" data-block="${index}" data-key="${esc(block.key)}">
+        <img src="${esc(block.url || '/default-hero.svg')}" alt="">
+        <button type="button" class="inline-remove" data-action="drop-inline" data-key="${esc(block.key)}">✕ 사진 빼기</button>
+      </figure>`;
+    })
+    .join('');
 }
 
 function accountView(state) {

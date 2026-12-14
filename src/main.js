@@ -17,6 +17,7 @@ import { compressImage } from './image.js';
 import { renderApp } from './views.js';
 import { THEME_FIELDS, applyTheme, applyBgImages, isHexColor, readThemeForm } from './theme.js';
 import { BG_IMAGE_FIELDS, pickBgImages } from './bgimages.js';
+import { blocksForEdit, joinSegments } from './inline.js';
 
 const state = {
   configured: false,
@@ -32,7 +33,7 @@ const state = {
   drawer: false,
   pendingCount: 0,
   backHash: '',
-  editor: { existing: [], removed: new Set(), files: [] },
+  editor: { existing: [], removed: new Set(), files: [], blocks: null },
 };
 
 let appliedUserId;
@@ -91,7 +92,8 @@ function resetEditor() {
   for (const file of state.editor.files) {
     if (file.previewUrl) URL.revokeObjectURL(file.previewUrl);
   }
-  state.editor = { existing: [], removed: new Set(), files: [], existingFiles: [], removedFiles: new Set(), newFiles: [] };
+  state.editor = { existing: [], removed: new Set(), files: [], existingFiles: [], removedFiles: new Set(), newFiles: [], blocks: null };
+  caret = null;
 }
 
 async function loadRoute(route) {
@@ -123,12 +125,16 @@ async function loadRoute(route) {
   }
   if (route.name === 'write' || route.name === 'edit') {
     resetEditor();
-    if (route.name === 'write') return { post: null };
+    if (route.name === 'write') {
+      state.editor.blocks = [{ type: 'text', text: '' }];
+      return { post: null };
+    }
     const post = await api.fetchPost(route.postId);
     if (!post) return { missing: true };
     if (state.profile.role !== 'admin' && post.author_id !== state.profile.id) return { missing: true };
     const images = await api.signImages(post.images);
     state.editor.existing = images;
+    state.editor.blocks = blocksForEdit(post.body || '', images);
     state.editor.existingFiles = await api.fetchPostFiles(post.id);
     return { post: { ...post, images } };
   }
@@ -199,6 +205,10 @@ async function renderRoute() {
   }
   if (seq !== renderSeq) return;
   paint();
+  if (state.route.name === 'write' || state.route.name === 'edit') {
+    caret = null;
+    autosizeAll();
+  }
 }
 
 async function refreshShell() {
@@ -281,22 +291,136 @@ async function applySession(session) {
   await renderRoute();
 }
 
-function paintNewPreviews() {
-  const box = document.getElementById('new-previews');
-  if (!box) return;
-  box.innerHTML = state.editor.files
-    .map(
-      (file, index) => `
-        <li>
-          <img src="${file.previewUrl}" alt="">
-          <button type="button" data-action="drop-new" data-index="${index}">빼기</button>
-        </li>`,
-    )
-    .join('');
+function keptImageCount() {
+  return (state.editor.blocks || []).filter((block) => block.type === 'image').length;
 }
 
-function keptImageCount() {
-  return state.editor.existing.filter((image) => !state.editor.removed.has(image.id)).length + state.editor.files.length;
+// ---------------------------------------------------------------------------
+// 본문 편집기: 글 칸(textarea) 사이에 사진을 끼워 넣습니다.
+// ---------------------------------------------------------------------------
+let caret = null; // 마지막으로 커서가 있던 글 칸 { index, start, end }
+
+function editorBlocksNow() {
+  if (!state.editor.blocks) state.editor.blocks = [{ type: 'text', text: '' }];
+  return state.editor.blocks;
+}
+
+function syncBlocksFromDom() {
+  const blocks = editorBlocksNow();
+  if (!document.querySelector('#body-editor')) return;
+  document.querySelectorAll('#body-editor textarea.body-part').forEach((area) => {
+    const block = blocks[Number(area.dataset.block)];
+    if (block && block.type === 'text') block.text = area.value;
+  });
+}
+
+function autosizePart(area) {
+  area.style.height = 'auto';
+  area.style.height = `${Math.max(area.scrollHeight + 2, 0)}px`;
+}
+
+function autosizeAll() {
+  document.querySelectorAll('#body-editor textarea.body-part').forEach(autosizePart);
+}
+
+function renderBodyEditor(focusIndex = -1, focusPos = null) {
+  const box = document.getElementById('body-editor');
+  if (!box) return;
+  const blocks = editorBlocksNow();
+  box.innerHTML = blocks
+    .map((block, index) => {
+      if (block.type === 'text') {
+        return `<textarea class="body-part" data-block="${index}" rows="2" maxlength="20000" aria-label="내용" placeholder="${index === 0 ? '내용을 입력하세요' : '여기에 글을 쓸 수 있어요'}">${esc(block.text || '')}</textarea>`;
+      }
+      return `<figure class="inline-photo" data-block="${index}" data-key="${esc(block.key)}">
+        <img src="${esc(block.url || '/default-hero.svg')}" alt="">
+        <button type="button" class="inline-remove" data-action="drop-inline" data-key="${esc(block.key)}">✕ 사진 빼기</button>
+      </figure>`;
+    })
+    .join('');
+  autosizeAll();
+  if (focusIndex >= 0) {
+    const area = box.querySelector(`textarea[data-block="${focusIndex}"]`);
+    if (area) {
+      area.focus({ preventScroll: true });
+      const pos = focusPos == null ? area.value.length : focusPos;
+      try {
+        area.setSelectionRange(pos, pos);
+      } catch {
+        // 일부 브라우저는 무시
+      }
+      caret = { index: focusIndex, start: pos, end: pos };
+      area.scrollIntoView({ block: 'nearest' });
+    }
+  }
+}
+
+function rememberCaret(area) {
+  if (!(area instanceof HTMLTextAreaElement) || !area.matches('#body-editor textarea.body-part')) return;
+  caret = { index: Number(area.dataset.block), start: area.selectionStart ?? area.value.length, end: area.selectionEnd ?? area.value.length };
+}
+
+function insertImagesAtCaret(newBlocks) {
+  syncBlocksFromDom();
+  const blocks = editorBlocksNow();
+  let index = caret ? caret.index : blocks.length - 1;
+  let target = blocks[index];
+  if (!target || target.type !== 'text') {
+    index = blocks.length - 1;
+    target = blocks[index];
+    caret = null;
+  }
+  const text = target.text || '';
+  const start = caret ? Math.min(caret.start, text.length) : text.length;
+  const end = caret ? Math.min(Math.max(caret.end, start), text.length) : text.length;
+  let before = text.slice(0, start);
+  let after = text.slice(end);
+  // 커서가 줄 가운데 있으면 사진을 새 줄에 놓습니다.
+  if (before && !before.endsWith('\n')) before = before; // 줄바꿈은 저장할 때 표시 줄로 나뉨
+  const middle = [];
+  newBlocks.forEach((img, i) => {
+    middle.push(img);
+    if (i < newBlocks.length - 1) middle.push({ type: 'text', text: '' });
+  });
+  blocks.splice(index, 1, { type: 'text', text: before }, ...middle, { type: 'text', text: after });
+  const focusIndex = index + 1 + middle.length;
+  renderBodyEditor(focusIndex, 0);
+}
+
+function removeInlineImage(key) {
+  syncBlocksFromDom();
+  const blocks = editorBlocksNow();
+  const index = blocks.findIndex((block) => block.type === 'image' && block.key === key);
+  if (index < 0) return;
+  const [img] = blocks.splice(index, 1);
+  if (img.kind === 'existing') state.editor.removed.add(img.id);
+  else {
+    const at = state.editor.files.indexOf(img.file);
+    if (at >= 0) state.editor.files.splice(at, 1);
+    if (img.url) URL.revokeObjectURL(img.url);
+  }
+  // 앞뒤 글 칸을 하나로 합칩니다.
+  const prev = blocks[index - 1];
+  const next = blocks[index];
+  let focus = index - 1;
+  let pos = null;
+  if (prev?.type === 'text' && next?.type === 'text') {
+    pos = prev.text.length;
+    const joiner = prev.text && next.text && !prev.text.endsWith('\n') && !next.text.startsWith('\n') ? '\n' : '';
+    prev.text = prev.text + joiner + next.text;
+    blocks.splice(index, 1);
+  }
+  renderBodyEditor(focus, pos);
+}
+
+function serializeBody() {
+  syncBlocksFromDom();
+  const blocks = editorBlocksNow();
+  const segments = blocks.map((block) => (block.type === 'image' ? { type: 'image', key: block.key } : { type: 'text', text: block.text || '' }));
+  // 맨 앞뒤의 빈 글 칸은 정리합니다.
+  while (segments.length > 1 && segments[0].type === 'text' && !segments[0].text.trim() && segments[1].type === 'image') segments.shift();
+  while (segments.length > 1 && segments[segments.length - 1].type === 'text' && !segments[segments.length - 1].text.trim() && segments[segments.length - 2].type === 'image') segments.pop();
+  return joinSegments(segments);
 }
 
 function fillCategories(boardId) {
@@ -324,10 +448,11 @@ async function saveEditor(form) {
     board_id: data.get('board_id'),
     category_id: data.get('category_id') || null,
     title: String(data.get('title') || '').trim(),
-    body: String(data.get('body') || ''),
+    body: serializeBody(),
     youtube_url: canonicalYoutube(data.get('youtube')),
   };
   if (!fields.title) throw new Error('제목을 입력해 주세요.');
+  if (fields.body.length > 20000) throw new Error('본문이 너무 깁니다');
   if (state.profile.role === 'admin') {
     fields.notice_type = data.get('notice_type') || null;
   }
@@ -344,11 +469,36 @@ async function saveEditor(form) {
     for (const image of state.editor.existing) {
       if (state.editor.removed.has(image.id)) await api.deletePostImage(image);
     }
-    let order = state.editor.existing.filter((image) => !state.editor.removed.has(image.id)).length;
+    // 본문에 놓인 순서대로 사진을 올리고, 임시 표시를 실제 사진 번호로 바꿉니다.
+    const blocks = editorBlocksNow();
+    const inlineImages = blocks.filter((block) => block.type === 'image');
+    const keyMap = new Map();
+    let order = 0;
+    for (const block of inlineImages) {
+      if (block.kind !== 'existing') {
+        const file = block.file;
+        const compressed = file.compressed || (await compressImage(file));
+        const row = await api.uploadPostImage(postId, compressed, order);
+        if (row?.id) keyMap.set(block.key, String(row.id));
+      }
+      order += 1;
+    }
+    // 혹시 본문에 없는 새 사진이 남아 있으면 뒤에 올립니다(예전 방식처럼 위에 보임).
     for (const file of state.editor.files) {
+      if (inlineImages.some((block) => block.file === file)) continue;
       const compressed = file.compressed || (await compressImage(file));
       await api.uploadPostImage(postId, compressed, order);
       order += 1;
+    }
+    if (keyMap.size) {
+      for (const block of blocks) {
+        if (block.type === 'image' && keyMap.has(block.key)) {
+          block.key = keyMap.get(block.key);
+          block.kind = 'existing';
+        }
+      }
+      const finalBody = serializeBody();
+      if (finalBody !== fields.body) await api.updatePost(postId, { body: finalBody });
     }
     for (const file of state.editor.existingFiles || []) {
       if (state.editor.removedFiles.has(file.id)) await api.deletePostFile(file);
@@ -616,7 +766,7 @@ function paintFileLists() {
     newBox.innerHTML = (ed.newFiles || [])
       .map(
         (file, index) =>
-          `<li><span class="fname">📎 ${esc(file.name)}</span><span class="fsize">${formatBytes(file.size)}${file.size > 10 * 1024 * 1024 ? ' · 10일 뒤 삭제' : ''}</span><button type="button" data-action="drop-file-new" data-index="${index}">✕</button></li>`,
+          `<li><span class="fname">📎 ${esc(file.name)}</span><span class="fsize">${formatBytes(file.size)}${file.size > 10 * 1024 * 1024 ? ' · 30일 뒤 삭제' : ''}</span><button type="button" data-action="drop-file-new" data-index="${index}">✕</button></li>`,
       )
       .join('');
   }
@@ -680,20 +830,8 @@ document.addEventListener('click', (event) => {
     paintFileLists();
     return;
   }
-  if (action === 'drop-new') {
-    const index = Number(node.dataset.index);
-    const [file] = state.editor.files.splice(index, 1);
-    if (file?.previewUrl) URL.revokeObjectURL(file.previewUrl);
-    paintNewPreviews();
-    return;
-  }
-  if (action === 'drop-existing') {
-    const id = node.dataset.id;
-    if (state.editor.removed.has(id)) state.editor.removed.delete(id);
-    else state.editor.removed.add(id);
-    const item = node.closest('li');
-    item?.classList.toggle('removed', state.editor.removed.has(id));
-    node.textContent = state.editor.removed.has(id) ? '되돌리기' : '빼기';
+  if (action === 'drop-inline') {
+    removeInlineImage(node.dataset.key);
     return;
   }
   if (action === 'bg-image-delete') {
@@ -830,9 +968,10 @@ document.addEventListener('change', async (event) => {
   target.value = '';
   const note = document.querySelector('.uploads .hint');
   if (note) note.textContent = '사진을 줄이는 중…';
+  const added = [];
   try {
     for (const file of files) {
-      if (keptImageCount() >= 8) {
+      if (keptImageCount() + added.length >= 8) {
         showToast('이미지는 글당 8장까지입니다.');
         break;
       }
@@ -840,17 +979,25 @@ document.addEventListener('change', async (event) => {
       compressed.previewUrl = URL.createObjectURL(compressed);
       compressed.compressed = compressed;
       state.editor.files.push(compressed);
+      added.push({ type: 'image', key: `new:${crypto.randomUUID()}`, kind: 'new', file: compressed, url: compressed.previewUrl });
     }
   } catch (error) {
     showToast(humanError(error));
   } finally {
     if (note) note.textContent = '사진은 올리기 전에 가로·세로 1600px 이하로 줄입니다. 한 글에 8장까지, 영상 파일은 올리지 않습니다.';
-    paintNewPreviews();
+    if (added.length) insertImagesAtCaret(added);
   }
 });
 
 document.addEventListener('input', (event) => {
   const input = event.target;
+  if (input instanceof HTMLTextAreaElement && input.matches('#body-editor textarea.body-part')) {
+    const block = state.editor.blocks?.[Number(input.dataset.block)];
+    if (block && block.type === 'text') block.text = input.value;
+    autosizePart(input);
+    rememberCaret(input);
+    return;
+  }
   if (input.matches('input[type="color"][data-theme-key]') && input.form?.dataset.form === 'theme') {
     const theme = readThemeForm(input.form);
     applyTheme(theme);
@@ -885,6 +1032,19 @@ document.addEventListener('input', (event) => {
       status.dataset.state = 'bad';
     }
   }, 300);
+});
+
+for (const type of ['focusin', 'keyup', 'click', 'select', 'touchend']) {
+  document.addEventListener(
+    type,
+    (event) => {
+      rememberCaret(event.target);
+    },
+    true,
+  );
+}
+document.addEventListener('selectionchange', () => {
+  rememberCaret(document.activeElement);
 });
 
 document.addEventListener('keydown', (event) => {

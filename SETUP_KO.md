@@ -254,14 +254,21 @@ notify pgrst, 'reload schema';
 
 ## 10-3. 파일 첨부 켜기 (한 번만)
 
-글쓰기에서 파일을 첨부하려면 Supabase **SQL Editor**에 아래를 붙여 넣고 실행합니다. 여러 번 실행해도 괜찮습니다. 10MB가 넘는 파일을 10일 뒤 지우는 작업은 GitHub 저장소 Secrets에 `SUPABASE_SERVICE_ROLE_KEY`를 넣어야 돕니다.
+30일 변경: 이미 적용된 곳에서 기간만 30일로 바꾸려면 아래 2줄만 실행합니다.
+
+```sql
+create or replace function public.post_files_before_insert() returns trigger language plpgsql security definer set search_path = public as $$ begin if (select count(*) from public.post_files where post_id = new.post_id) >= 5 then raise exception '첨부 파일은 글당 5개까지입니다'; end if; new.uploader_id := coalesce(new.uploader_id, auth.uid()); new.created_at := now(); new.expired := false; new.expires_at := case when new.size_bytes > 10485760 then now() + interval '30 days' else null end; return new; end; $$;
+update public.post_files set expires_at = created_at + interval '30 days' where expires_at is not null and expired = false;
+```
+
+글쓰기에서 파일을 첨부하려면 Supabase **SQL Editor**에 아래를 붙여 넣고 실행합니다. 여러 번 실행해도 괜찮습니다. 10MB가 넘는 파일을 30일 뒤 지우는 작업은 GitHub 저장소 Secrets에 `SUPABASE_SERVICE_ROLE_KEY`를 넣어야 돕니다.
 
 ```sql
 insert into storage.buckets (id, name, public, file_size_limit) values ('post-files', 'post-files', false, 52428800) on conflict (id) do update set public = false, file_size_limit = 52428800;
 create table if not exists public.post_files (id uuid primary key default gen_random_uuid(), post_id uuid not null references public.posts (id) on delete cascade, uploader_id uuid default auth.uid() references public.profiles (id) on delete set null, file_name text not null, size_bytes bigint not null, mime_type text, storage_path text not null, created_at timestamptz not null default now(), expires_at timestamptz, expired boolean not null default false);
 create index if not exists post_files_post_idx on public.post_files (post_id, created_at);
 alter table public.post_files enable row level security;
-create or replace function public.post_files_before_insert() returns trigger language plpgsql security definer set search_path = public as $$ begin if (select count(*) from public.post_files where post_id = new.post_id) >= 5 then raise exception '첨부 파일은 글당 5개까지입니다'; end if; new.uploader_id := coalesce(new.uploader_id, auth.uid()); new.created_at := now(); new.expired := false; new.expires_at := case when new.size_bytes > 10485760 then now() + interval '10 days' else null end; return new; end; $$;
+create or replace function public.post_files_before_insert() returns trigger language plpgsql security definer set search_path = public as $$ begin if (select count(*) from public.post_files where post_id = new.post_id) >= 5 then raise exception '첨부 파일은 글당 5개까지입니다'; end if; new.uploader_id := coalesce(new.uploader_id, auth.uid()); new.created_at := now(); new.expired := false; new.expires_at := case when new.size_bytes > 10485760 then now() + interval '30 days' else null end; return new; end; $$;
 drop trigger if exists post_files_before_insert on public.post_files;
 create trigger post_files_before_insert before insert on public.post_files for each row execute function public.post_files_before_insert();
 drop policy if exists post_files_select on public.post_files;

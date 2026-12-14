@@ -272,15 +272,20 @@ export async function uploadPostImage(postId, file, sortOrder) {
     upsert: false,
   });
   if (error) throw error;
-  const { error: rowError } = await sb.from('post_images').insert({
-    post_id: postId,
-    storage_path: path,
-    sort_order: sortOrder,
-  });
+  const { data: row, error: rowError } = await sb
+    .from('post_images')
+    .insert({
+      post_id: postId,
+      storage_path: path,
+      sort_order: sortOrder,
+    })
+    .select('id, storage_path')
+    .single();
   if (rowError) {
     await sb.storage.from('post-images').remove([path]);
     throw rowError;
   }
+  return row;
 }
 
 export async function deletePostImage(image) {
