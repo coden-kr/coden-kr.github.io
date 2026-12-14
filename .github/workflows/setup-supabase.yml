@@ -1,0 +1,36 @@
+name: setup-supabase (one-time)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    env:
+      TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Supabase
+        run: |
+          set -euo pipefail
+          test -n "$TOKEN" || { echo "SUPABASE_ACCESS_TOKEN secret missing"; exit 1; }
+          API=https://api.supabase.com/v1
+          H="Authorization: Bearer $TOKEN"
+          REF=$(curl -sf -H "$H" $API/projects | jq -r '[.[]|select(.name=="coden-kr-home")][0].id')
+          echo "project ref: $REF"
+          test "$REF" != "null"
+          for i in $(seq 1 30); do
+            ST=$(curl -sf -H "$H" $API/projects/$REF | jq -r .status); echo "status $ST"
+            [ "$ST" = "ACTIVE_HEALTHY" ] && break; sleep 10; done
+          jq -n --rawfile q supabase/schema.sql '{query:$q}' > body.json
+          CODE=$(curl -s -o out.json -w '%{http_code}' -X POST -H "$H" -H 'Content-Type: application/json' --data @body.json $API/projects/$REF/database/query)
+          echo "schema http $CODE"; head -c 2000 out.json; echo
+          case "$CODE" in 2*) ;; *) exit 1;; esac
+          CODE=$(curl -s -o auth.json -w '%{http_code}' -X PATCH -H "$H" -H 'Content-Type: application/json' \
+            --data '{"site_url":"https://coden-kr.github.io","uri_allow_list":"https://coden-kr.github.io/**,http://localhost:5173/**","mailer_autoconfirm":true,"password_min_length":8}' \
+            $API/projects/$REF/config/auth)
+          echo "auth http $CODE"; jq '{site_url,uri_allow_list,mailer_autoconfirm,password_min_length}' auth.json || head -c 1000 auth.json
+          case "$CODE" in 2*) ;; *) exit 1;; esac
+          ANON=$(curl -sf -H "$H" "$API/projects/$REF/api-keys" | jq -r '.[]|select(.name=="anon")|.api_key')
+          echo "SITE_URL=https://$REF.supabase.co"
+          echo "SITE_ANON=$ANON"
