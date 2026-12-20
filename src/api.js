@@ -50,11 +50,11 @@ function mapPost(row) {
 }
 
 const LIST_EMBED =
-  'id, board_id, category_id, author_id, title, youtube_url, notice_type, view_count, created_at, author:profiles!author_id(nickname, real_name), images:post_images(id), files:post_files(id), category:categories(name)';
+  'id, board_id, category_id, author_id, title, youtube_url, notice_type, view_count, created_at, author:profiles!author_id(nickname, real_name), images:post_images(id), files:post_files(id, mime_type, file_name), category:categories(name)';
 const LIST_PLAIN =
   'id, board_id, category_id, author_id, title, youtube_url, notice_type, view_count, created_at';
 const POST_EMBED =
-  'id, board_id, category_id, author_id, title, body, youtube_url, notice_type, view_count, created_at, updated_at, author:profiles!author_id(nickname, real_name, role), images:post_images(id, storage_path, sort_order), files:post_files(id), category:categories(name), board:boards(id, name)';
+  'id, board_id, category_id, author_id, title, body, youtube_url, notice_type, view_count, created_at, updated_at, author:profiles!author_id(nickname, real_name, role), images:post_images(id, storage_path, sort_order), files:post_files(id, mime_type, file_name), category:categories(name), board:boards(id, name)';
 
 async function hydrate(rows) {
   const sb = db();
@@ -456,25 +456,85 @@ export async function signFiles(files) {
   return out;
 }
 
-export async function uploadPostFile(postId, file) {
+// XMLHttpRequest로 올려 진행률을 알려 줍니다.
+async function uploadWithProgress(bucket, path, file, contentType, onProgress) {
+  const sb = db();
+  const { data } = await sb.auth.getSession();
+  const token = data?.session?.access_token;
+  if (!token || typeof XMLHttpRequest === 'undefined') {
+    const { error } = await sb.storage.from(bucket).upload(path, file, { contentType, upsert: false });
+    if (error) throw error;
+    onProgress?.(1);
+    return;
+  }
+  const base = String(window.SITE_CONFIG.url).replace(/\/$/, '');
+  const encoded = path.split('/').map(encodeURIComponent).join('/');
+  await new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${base}/storage/v1/object/${bucket}/${encoded}`);
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.setRequestHeader('apikey', window.SITE_CONFIG.anonKey);
+    xhr.setRequestHeader('Content-Type', contentType);
+    xhr.setRequestHeader('x-upsert', 'false');
+    xhr.setRequestHeader('cache-control', '3600');
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress?.(Math.min(1, event.loaded / event.total));
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(1);
+        resolve();
+        return;
+      }
+      let message = `업로드 실패 (${xhr.status})`;
+      let statusCode = String(xhr.status);
+      try {
+        const body = JSON.parse(xhr.responseText || '{}');
+        message = body.message || body.error || message;
+        statusCode = String(body.statusCode || statusCode);
+      } catch {
+        // 응답이 JSON이 아니면 기본 문구
+      }
+      const error = new Error(message);
+      error.status = xhr.status;
+      error.statusCode = statusCode;
+      reject(error);
+    };
+    xhr.onerror = () => reject(new Error('Failed to fetch'));
+    xhr.ontimeout = () => reject(new Error('Failed to fetch'));
+    xhr.send(file);
+  });
+}
+
+export async function uploadPostFile(postId, file, { onProgress, contentType } = {}) {
   const sb = db();
   const path = `${postId}/${crypto.randomUUID()}`;
-  const { error } = await sb.storage.from('post-files').upload(path, file, {
-    contentType: file.type || 'application/octet-stream',
-    upsert: false,
-  });
-  if (error) throw error;
-  const { error: rowError } = await sb.from('post_files').insert({
-    post_id: postId,
-    file_name: String(file.name || '파일').slice(0, 200),
-    size_bytes: file.size,
-    mime_type: file.type || null,
-    storage_path: path,
-  });
+  const type = contentType || file.type || 'application/octet-stream';
+  if (onProgress) {
+    await uploadWithProgress('post-files', path, file, type, onProgress);
+  } else {
+    const { error } = await sb.storage.from('post-files').upload(path, file, {
+      contentType: type,
+      upsert: false,
+    });
+    if (error) throw error;
+  }
+  const { data: row, error: rowError } = await sb
+    .from('post_files')
+    .insert({
+      post_id: postId,
+      file_name: String(file.name || '파일').slice(0, 200),
+      size_bytes: file.size,
+      mime_type: file.type || contentType || null,
+      storage_path: path,
+    })
+    .select('id, storage_path, file_name, mime_type')
+    .single();
   if (rowError) {
     await sb.storage.from('post-files').remove([path]);
     throw rowError;
   }
+  return row;
 }
 
 export async function deletePostFile(file) {
@@ -490,8 +550,12 @@ export async function attachFileFlags(posts) {
   if (!ids.length) return;
   const missing = (posts || []).some((post) => post.files === undefined);
   if (!missing) return;
-  const { data, error } = await db().from('post_files').select('post_id').in('post_id', ids);
+  const { data, error } = await db().from('post_files').select('post_id, mime_type, file_name').in('post_id', ids);
   if (error) return;
-  const set = new Set((data || []).map((row) => row.post_id));
-  for (const post of posts) post.files = set.has(post.id) ? [{ id: post.id }] : [];
+  const map = new Map();
+  for (const row of data || []) {
+    if (!map.has(row.post_id)) map.set(row.post_id, []);
+    map.get(row.post_id).push(row);
+  }
+  for (const post of posts) post.files = map.get(post.id) || [];
 }

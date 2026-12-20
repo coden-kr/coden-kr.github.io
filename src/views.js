@@ -2,6 +2,7 @@ import { THEME_FIELDS, isHexColor } from './theme.js';
 import { BG_IMAGE_FIELDS, isSafeImagePath } from './bgimages.js';
 import { heroUrl } from './api.js';
 import { layoutForView, blocksForEdit } from './inline.js';
+import { isVideoAttachment } from './video.js';
 import {
   authorLabel,
   boardHash,
@@ -24,8 +25,9 @@ function badge(type) {
 
 function icons(post) {
   const image = post.images?.length ? '<span class="pico" title="이미지">🖼</span>' : '';
-  const video = post.youtube_url ? '<span class="pico" title="동영상">🎬</span>' : '';
-  const file = post.files?.length ? '<span class="pico" title="첨부 파일">📎</span>' : '';
+  const hasVideoFile = (post.files || []).some((file) => isVideoAttachment(file));
+  const video = post.youtube_url || hasVideoFile ? '<span class="pico" title="동영상">🎬</span>' : '';
+  const file = (post.files || []).some((row) => !isVideoAttachment(row)) ? '<span class="pico" title="첨부 파일">📎</span>' : '';
   return image || video || file ? `<span class="picos">${image}${video}${file}</span>` : '';
 }
 
@@ -353,8 +355,9 @@ function daysLeft(expiresAt) {
   return Math.max(0, Math.ceil(ms / 86400000));
 }
 
-function attachmentList(files) {
-  if (!files || !files.length) return '';
+function attachmentList(allFiles) {
+  const files = (allFiles || []).filter((file) => !isVideoAttachment(file));
+  if (!files.length) return '';
   return `
     <section class="attachments">
       <h2>첨부 파일 ${files.length}</h2>
@@ -376,6 +379,23 @@ function attachmentList(files) {
     </section>`;
 }
 
+// 동영상: 처음에는 첫 장면(썸네일)과 재생 단추만 보이고, 누르면 그 자리에서 소리 없이 재생합니다.
+function videoPlayer(video) {
+  if (!video) return '';
+  const name = esc(video.file_name || '동영상');
+  if (video.expired) {
+    return `<div class="post-video expired"><p>🎬 ${name} · 기간이 지나 삭제된 영상</p></div>`;
+  }
+  if (!video.url) {
+    return `<div class="post-video expired"><p>🎬 ${name} · 영상을 불러올 수 없습니다</p></div>`;
+  }
+  const src = `${esc(video.url)}#t=0.1`;
+  return `<div class="post-video" data-video>
+      <video class="post-video-el" src="${src}" preload="metadata" muted playsinline webkit-playsinline controlslist="nodownload"></video>
+      <button type="button" class="post-video-play" data-action="play-video" aria-label="영상 재생 (소리 꺼짐으로 시작)"><span aria-hidden="true">▶</span></button>
+    </div>`;
+}
+
 function postView(state) {
   const data = state.pageData || {};
   if (data.missing) return '<p class="empty">글을 찾을 수 없습니다.</p>';
@@ -383,12 +403,22 @@ function postView(state) {
   const mine = state.profile && (state.profile.role === 'admin' || state.profile.id === post.author_id);
   const embed = youtubeEmbed(post.youtube_url);
   const photoTag = (image) => (image.url ? `<img class="post-photo" src="${esc(image.url)}" alt="">` : '');
-  const layout = layoutForView(post.body || '', post.images || []);
+  const postVideos = (post.files || []).filter((file) => isVideoAttachment(file));
+  const layout = layoutForView(post.body || '', post.images || [], postVideos);
   const images = layout.top.map(photoTag).join('');
+  const bottomVideos = (layout.bottomVideos || []).map((video) => videoPlayer(video)).join('');
   // 본문 속 사진 표시([[img:...]])가 있으면 글과 사진을 적힌 순서대로 섞어서 보여 줍니다.
   const bodyHtml = layout.inline
     ? `<div class="post-flow">${layout.flow
-        .map((seg) => (seg.type === 'image' ? photoTag(seg.image) : seg.text.trim() ? `<div class="body flow-text">${esc(seg.text)}</div>` : ''))
+        .map((seg) =>
+          seg.type === 'image'
+            ? photoTag(seg.image)
+            : seg.type === 'video'
+              ? videoPlayer(seg.video)
+              : seg.text.trim()
+                ? `<div class="body flow-text">${esc(seg.text)}</div>`
+                : '',
+        )
         .join('')}</div>`
     : `<div class="body">${esc(post.body || '')}</div>`;
   const comments = data.comments || [];
@@ -414,6 +444,7 @@ function postView(state) {
           : ''
       }
       ${bodyHtml}
+      ${bottomVideos ? `<div class="post-videos">${bottomVideos}</div>` : ''}
       ${attachmentList(post.files)}
     </article>
     <section class="comments">
@@ -503,7 +534,7 @@ function editorView(state) {
       <div class="body-field">
         <span class="field-label" id="body-label">내용</span>
         <div class="body-editor" id="body-editor" role="group" aria-labelledby="body-label">${editorBlocks(state, post)}</div>
-        <p class="hint">글 칸을 누른 뒤 <strong>사진 추가</strong>를 누르면 커서 자리에 사진이 들어갑니다. 사진 사이사이에 글을 쓸 수 있고, 사진 아래 <strong>사진 빼기</strong>로 지웁니다.</p>
+        <p class="hint">글 칸을 누른 뒤 <strong>사진 추가</strong>나 <strong>동영상 추가</strong>를 누르면 커서 자리에 사진·동영상이 들어갑니다. 사진·영상 사이사이에 글을 쓸 수 있고, 아래 <strong>빼기</strong>로 지웁니다.</p>
       </div>
       <label>유튜브 주소
         <input name="youtube" value="${esc(post?.youtube_url || '')}" placeholder="https://www.youtube.com/watch?v=...">
@@ -520,16 +551,22 @@ function editorView(state) {
           : ''
       }
       <div class="uploads">
-        <p class="hint">사진은 올리기 전에 가로·세로 1600px 이하로 줄입니다. 한 글에 8장까지, 영상 파일은 올리지 않습니다.</p>
+        <p class="hint">사진은 올리기 전에 가로·세로 1600px 이하로 줄입니다. 한 글에 8장까지.</p>
         <label class="file-btn">사진 추가
           <input id="image-input" type="file" accept="image/*" multiple>
         </label>
+        <label class="file-btn">동영상 추가
+          <input id="video-input" type="file" accept="video/*,.mp4,.m4v,.webm,.mov,.3gp" multiple>
+        </label>
+        <p class="hint">동영상은 MP4·WEBM·MOV, 파일당 최대 50MB까지. 10MB 넘는 동영상은 올린 뒤 30일이 지나면 자동으로 지워집니다. 글에서 영상을 누르면 소리 없이 재생됩니다.</p>
+        <div class="upload-progress" id="upload-progress" hidden><div class="upload-progress-bar"></div><span class="upload-progress-text"></span></div>
       </div>
       <div class="uploads file-uploads">
         ${
-          (state.editor?.existingFiles || []).length
+          (state.editor?.existingFiles || []).some((file) => !isVideoAttachment(file))
             ? `<ul class="file-list edit" id="old-files">
                 ${(state.editor.existingFiles || [])
+                  .filter((file) => !isVideoAttachment(file))
                   .map((file) => {
                     const gone = state.editor.removedFiles?.has(file.id);
                     return `<li class="${gone ? 'removed' : ''}"><span class="fname">📎 ${esc(file.file_name)}</span><span class="fsize">${formatBytes(file.size_bytes)}</span><button type="button" data-action="drop-file-existing" data-id="${esc(file.id)}">${gone ? '되돌리기' : '✕'}</button></li>`;
@@ -565,6 +602,19 @@ function editorBlocks(state, post) {
     .map((block, index) => {
       if (block.type === 'text') {
         return `<textarea class="body-part" data-block="${index}" rows="2" maxlength="20000" aria-label="내용" placeholder="${index === 0 ? '내용을 입력하세요' : '여기에 글을 쓸 수 있어요'}">${esc(block.text || '')}</textarea>`;
+      }
+      if (block.type === 'video') {
+        const gone = block.kind === 'existing' && state.editor?.removedFiles?.has(block.id);
+        const media = block.expired
+          ? '<p class="hint">🎬 기간이 지나 삭제된 영상</p>'
+          : block.url
+            ? `<video class="inline-video-el" src="${esc(block.url)}#t=0.1" preload="metadata" muted playsinline webkit-playsinline controls></video>`
+            : '<p class="hint">🎬 동영상</p>';
+        return `<figure class="inline-photo inline-video ${gone ? 'removed' : ''}" data-block="${index}" data-key="${esc(block.key)}">
+        ${media}
+        <figcaption class="hint">🎬 ${esc(block.file_name || '동영상')}${block.size ? ` · ${formatBytes(block.size)}` : ''}${block.size > 10 * 1024 * 1024 ? ' · 30일 뒤 삭제' : ''}</figcaption>
+        <button type="button" class="inline-remove" data-action="drop-inline" data-key="${esc(block.key)}">${gone ? '되돌리기' : '✕ 동영상 빼기'}</button>
+      </figure>`;
       }
       return `<figure class="inline-photo" data-block="${index}" data-key="${esc(block.key)}">
         <img src="${esc(block.url || '/default-hero.svg')}" alt="">

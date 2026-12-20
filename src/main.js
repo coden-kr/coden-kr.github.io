@@ -18,6 +18,7 @@ import { renderApp } from './views.js';
 import { THEME_FIELDS, applyTheme, applyBgImages, isHexColor, readThemeForm } from './theme.js';
 import { BG_IMAGE_FIELDS, pickBgImages } from './bgimages.js';
 import { blocksForEdit, joinSegments } from './inline.js';
+import { VIDEO_MAX_BYTES, isVideoAttachment, isVideoUpload, videoContentType } from './video.js';
 
 const state = {
   configured: false,
@@ -73,12 +74,58 @@ function syncDrawer() {
   }
 }
 
+// 동영상 첫 장면을 썸네일로 보이게 살짝 뒤로 감습니다.
+function primeVideoThumbs() {
+  document.querySelectorAll('video.post-video-el, video.inline-video-el').forEach((video) => {
+    const show = () => {
+      try {
+        if (video.currentTime < 0.05 && Number.isFinite(video.duration) && video.duration > 0.2) video.currentTime = 0.1;
+      } catch {
+        // 일부 브라우저는 무시
+      }
+    };
+    if (video.readyState >= 1) show();
+    else video.addEventListener('loadedmetadata', show, { once: true });
+  });
+}
+
+// 재생 단추를 누르면 그 자리에서 소리 꺼진 채로 재생하고, 조작 단추(소리 켜기 포함)를 보여 줍니다.
+function playInlineVideo(button) {
+  const box = button.closest('[data-video]');
+  const video = box?.querySelector('video');
+  if (!video) return;
+  video.muted = true;
+  video.defaultMuted = true;
+  video.controls = true;
+  video.setAttribute('playsinline', '');
+  box.classList.add('is-playing');
+  button.hidden = true;
+  const started = video.play();
+  if (started && typeof started.catch === 'function') {
+    started.catch(() => {
+      // 자동 재생이 막히면 조작 단추로 직접 누르게 둡니다.
+    });
+  }
+  video.addEventListener(
+    'error',
+    () => {
+      if (box.querySelector('.post-video-error')) return;
+      const note = document.createElement('p');
+      note.className = 'post-video-error';
+      note.textContent = '이 브라우저는 이 영상을 바로 재생하지 못합니다. MP4(H.264) 형식으로 바꿔 올려 주세요.';
+      box.append(note);
+    },
+    { once: true },
+  );
+}
+
 function paint() {
   const title = state.settings?.title || '경훈의 서재';
   const page = state.route.name;
   document.title = page === 'home' ? title : `${title}`;
   document.getElementById('app').innerHTML = renderApp(state);
   syncDrawer();
+  primeVideoThumbs();
 }
 
 function go(hash) {
@@ -91,6 +138,9 @@ function go(hash) {
 function resetEditor() {
   for (const file of state.editor.files) {
     if (file.previewUrl) URL.revokeObjectURL(file.previewUrl);
+  }
+  for (const block of state.editor.blocks || []) {
+    if (block.type === 'video' && block.kind === 'new' && block.url) URL.revokeObjectURL(block.url);
   }
   state.editor = { existing: [], removed: new Set(), files: [], existingFiles: [], removedFiles: new Set(), newFiles: [], blocks: null };
   caret = null;
@@ -135,7 +185,12 @@ async function loadRoute(route) {
     const images = await api.signImages(post.images);
     state.editor.existing = images;
     state.editor.blocks = blocksForEdit(post.body || '', images);
-    state.editor.existingFiles = await api.fetchPostFiles(post.id);
+    state.editor.existingFiles = await api.signFiles(await api.fetchPostFiles(post.id));
+    state.editor.blocks = blocksForEdit(
+      post.body || '',
+      images,
+      state.editor.existingFiles.filter((file) => isVideoAttachment(file)),
+    );
     return { post: { ...post, images } };
   }
   if (route.name === 'admin') {
@@ -332,6 +387,19 @@ function renderBodyEditor(focusIndex = -1, focusPos = null) {
       if (block.type === 'text') {
         return `<textarea class="body-part" data-block="${index}" rows="2" maxlength="20000" aria-label="내용" placeholder="${index === 0 ? '내용을 입력하세요' : '여기에 글을 쓸 수 있어요'}">${esc(block.text || '')}</textarea>`;
       }
+      if (block.type === 'video') {
+        const gone = block.kind === 'existing' && state.editor.removedFiles?.has(block.id);
+        const media = block.expired
+          ? '<p class="hint">🎬 기간이 지나 삭제된 영상</p>'
+          : block.url
+            ? `<video class="inline-video-el" src="${esc(block.url)}#t=0.1" preload="metadata" muted playsinline webkit-playsinline controls></video>`
+            : '<p class="hint">🎬 동영상</p>';
+        return `<figure class="inline-photo inline-video ${gone ? 'removed' : ''}" data-block="${index}" data-key="${esc(block.key)}">
+        ${media}
+        <figcaption class="hint">🎬 ${esc(block.file_name || '동영상')}${block.size ? ` · ${formatBytes(block.size)}` : ''}${block.size > 10 * 1024 * 1024 ? ' · 30일 뒤 삭제' : ''}</figcaption>
+        <button type="button" class="inline-remove" data-action="drop-inline" data-key="${esc(block.key)}">${gone ? '되돌리기' : '✕ 동영상 빼기'}</button>
+      </figure>`;
+      }
       return `<figure class="inline-photo" data-block="${index}" data-key="${esc(block.key)}">
         <img src="${esc(block.url || '/default-hero.svg')}" alt="">
         <button type="button" class="inline-remove" data-action="drop-inline" data-key="${esc(block.key)}">✕ 사진 빼기</button>
@@ -390,10 +458,21 @@ function insertImagesAtCaret(newBlocks) {
 function removeInlineImage(key) {
   syncBlocksFromDom();
   const blocks = editorBlocksNow();
-  const index = blocks.findIndex((block) => block.type === 'image' && block.key === key);
+  const index = blocks.findIndex((block) => (block.type === 'image' || block.type === 'video') && block.key === key);
   if (index < 0) return;
-  const [img] = blocks.splice(index, 1);
-  if (img.kind === 'existing') state.editor.removed.add(img.id);
+  const img = blocks[index];
+  // 이미 올라간 동영상은 바로 지우지 않고 '빼기 예정'으로 표시합니다(되돌리기 가능). 저장할 때 지웁니다.
+  if (img.type === 'video' && img.kind === 'existing') {
+    state.editor.removedFiles = state.editor.removedFiles || new Set();
+    if (state.editor.removedFiles.has(img.id)) state.editor.removedFiles.delete(img.id);
+    else state.editor.removedFiles.add(img.id);
+    renderBodyEditor();
+    return;
+  }
+  blocks.splice(index, 1);
+  if (img.type === 'video') {
+    if (img.url) URL.revokeObjectURL(img.url);
+  } else if (img.kind === 'existing') state.editor.removed.add(img.id);
   else {
     const at = state.editor.files.indexOf(img.file);
     if (at >= 0) state.editor.files.splice(at, 1);
@@ -416,7 +495,11 @@ function removeInlineImage(key) {
 function serializeBody() {
   syncBlocksFromDom();
   const blocks = editorBlocksNow();
-  const segments = blocks.map((block) => (block.type === 'image' ? { type: 'image', key: block.key } : { type: 'text', text: block.text || '' }));
+  const segments = blocks
+    .filter((block) => !(block.type === 'video' && block.kind === 'existing' && state.editor.removedFiles?.has(block.id)))
+    .map((block) =>
+      block.type === 'image' || block.type === 'video' ? { type: block.type, key: block.key } : { type: 'text', text: block.text || '' },
+    );
   // 맨 앞뒤의 빈 글 칸은 정리합니다.
   while (segments.length > 1 && segments[0].type === 'text' && !segments[0].text.trim() && segments[1].type === 'image') segments.shift();
   while (segments.length > 1 && segments[segments.length - 1].type === 'text' && !segments[segments.length - 1].text.trim() && segments[segments.length - 2].type === 'image') segments.pop();
@@ -440,6 +523,45 @@ function fillCategories(boardId) {
     select.append(option);
   }
   if ((board?.categories || []).some((category) => category.id === current)) select.value = current;
+}
+
+function showUploadProgress(label, ratio) {
+  const box = document.getElementById('upload-progress');
+  if (!box) return;
+  if (ratio === null) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const pct = Math.round(Math.max(0, Math.min(1, ratio || 0)) * 100);
+  const bar = box.querySelector('.upload-progress-bar');
+  const text = box.querySelector('.upload-progress-text');
+  if (bar) bar.style.width = `${pct}%`;
+  if (text) text.textContent = `${label} ${pct}%`;
+  showToast(`${label} ${pct}%`);
+}
+
+function videoUploadError(error, file) {
+  const msg = String(error?.message || error || '');
+  const code = String(error?.statusCode || error?.status || '');
+  const name = file?.name || '동영상';
+  if (code === '413' || /maximum allowed size|payload too large|exceeded the maximum/i.test(msg)) {
+    return `${name}: 동영상이 너무 큽니다. 파일당 최대 50MB까지 올릴 수 있습니다.`;
+  }
+  if (/mime type|not supported/i.test(msg)) {
+    return `${name}: 이 형식의 동영상은 올릴 수 없습니다. MP4로 바꿔서 올려 주세요.`;
+  }
+  if (/row-level security|Unauthorized|403/i.test(msg) || code === '403') {
+    return `${name}: 이 글에 동영상을 올릴 권한이 없습니다.`;
+  }
+  return `${name}: 동영상을 올리지 못했습니다. (${humanError(error)})`;
+}
+
+function keptFileCount() {
+  const ed = state.editor;
+  const keptExisting = (ed.existingFiles || []).filter((file) => !ed.removedFiles?.has(file.id)).length;
+  const newVideos = (ed.blocks || []).filter((block) => block.type === 'video' && block.kind !== 'existing').length;
+  return keptExisting + (ed.newFiles || []).length + newVideos;
 }
 
 async function saveEditor(form) {
@@ -490,18 +612,37 @@ async function saveEditor(form) {
       await api.uploadPostImage(postId, compressed, order);
       order += 1;
     }
+    for (const file of state.editor.existingFiles || []) {
+      if (state.editor.removedFiles.has(file.id)) await api.deletePostFile(file);
+    }
+    // 본문에 놓인 새 동영상을 올리고, 임시 표시를 실제 첨부 번호로 바꿉니다.
+    const newVideos = blocks.filter((block) => block.type === 'video' && block.kind !== 'existing' && block.file);
+    for (let i = 0; i < newVideos.length; i += 1) {
+      const block = newVideos[i];
+      const label = `동영상 올리는 중 (${i + 1}/${newVideos.length})`;
+      showUploadProgress(label, 0);
+      try {
+        const row = await api.uploadPostFile(postId, block.file, {
+          contentType: videoContentType(block.file),
+          onProgress: (ratio) => showUploadProgress(label, ratio),
+        });
+        if (row?.id) keyMap.set(block.key, String(row.id));
+      } catch (error) {
+        console.error(error);
+        throw new Error(videoUploadError(error, block.file));
+      }
+    }
+    showUploadProgress('', null);
     if (keyMap.size) {
       for (const block of blocks) {
-        if (block.type === 'image' && keyMap.has(block.key)) {
+        if ((block.type === 'image' || block.type === 'video') && keyMap.has(block.key)) {
           block.key = keyMap.get(block.key);
           block.kind = 'existing';
+          if (block.type === 'video') block.id = keyMap.get(block.key);
         }
       }
       const finalBody = serializeBody();
       if (finalBody !== fields.body) await api.updatePost(postId, { body: finalBody });
-    }
-    for (const file of state.editor.existingFiles || []) {
-      if (state.editor.removedFiles.has(file.id)) await api.deletePostFile(file);
     }
     const pending = state.editor.newFiles || [];
     for (let i = 0; i < pending.length; i += 1) {
@@ -514,6 +655,7 @@ async function saveEditor(form) {
       }
     }
   } catch (error) {
+    showUploadProgress('', null);
     if (!editing && postId) go(`#/edit/${postId}`);
     throw error;
   }
@@ -755,6 +897,7 @@ function paintFileLists() {
   const oldBox = document.getElementById('old-files');
   if (oldBox) {
     oldBox.innerHTML = (ed.existingFiles || [])
+      .filter((file) => !isVideoAttachment(file))
       .map((file) => {
         const removed = ed.removedFiles.has(file.id);
         return `<li class="${removed ? 'removed' : ''}"><span class="fname">📎 ${esc(file.file_name)}</span><span class="fsize">${formatBytes(file.size_bytes)}</span><button type="button" data-action="drop-file-existing" data-id="${esc(file.id)}">${removed ? '되돌리기' : '✕'}</button></li>`;
@@ -828,6 +971,10 @@ document.addEventListener('click', (event) => {
     if (state.editor.removedFiles.has(id)) state.editor.removedFiles.delete(id);
     else state.editor.removedFiles.add(id);
     paintFileLists();
+    return;
+  }
+  if (action === 'play-video') {
+    playInlineVideo(node);
     return;
   }
   if (action === 'drop-inline') {
@@ -944,8 +1091,15 @@ document.addEventListener('change', async (event) => {
     const ed = state.editor;
     ed.newFiles = ed.newFiles || [];
     ed.removedFiles = ed.removedFiles || new Set();
-    const keptExisting = (ed.existingFiles || []).filter((file) => !ed.removedFiles.has(file.id)).length;
+    const keptExisting =
+      (ed.existingFiles || []).filter((file) => !ed.removedFiles.has(file.id)).length +
+      (ed.blocks || []).filter((block) => block.type === 'video' && block.kind !== 'existing').length;
+    const videos = [];
     for (const file of picked) {
+      if (isVideoUpload(file)) {
+        videos.push(file);
+        continue;
+      }
       if (file.size > 50 * 1024 * 1024) {
         showToast(`${file.name}: 파일당 최대 50MB까지입니다.`);
         continue;
@@ -957,6 +1111,13 @@ document.addEventListener('change', async (event) => {
       ed.newFiles.push(file);
     }
     paintFileLists();
+    if (videos.length) addVideos(videos);
+    return;
+  }
+  if (target.matches('#video-input')) {
+    const picked = [...target.files];
+    target.value = '';
+    addVideos(picked);
     return;
   }
   if (target.matches('#editor-form select[name="board_id"]')) {
@@ -964,7 +1125,10 @@ document.addEventListener('change', async (event) => {
     return;
   }
   if (!target.matches('#image-input')) return;
-  const files = [...target.files];
+  // 사진 칸에 동영상이 섞여 들어오면 동영상으로 넣습니다.
+  const pickedImages = [...target.files].filter((file) => !isVideoUpload(file));
+  const pickedVideos = [...target.files].filter((file) => isVideoUpload(file));
+  const files = pickedImages;
   target.value = '';
   const note = document.querySelector('.uploads .hint');
   if (note) note.textContent = '사진을 줄이는 중…';
@@ -984,10 +1148,44 @@ document.addEventListener('change', async (event) => {
   } catch (error) {
     showToast(humanError(error));
   } finally {
-    if (note) note.textContent = '사진은 올리기 전에 가로·세로 1600px 이하로 줄입니다. 한 글에 8장까지, 영상 파일은 올리지 않습니다.';
+    if (note) note.textContent = '사진은 올리기 전에 가로·세로 1600px 이하로 줄입니다. 한 글에 8장까지.';
     if (added.length) insertImagesAtCaret(added);
+    if (pickedVideos.length) addVideos(pickedVideos);
   }
 });
+
+// 고른 동영상을 커서 자리에 넣습니다. 파일당 50MB까지, 글당 첨부(파일+동영상) 5개까지.
+function addVideos(picked) {
+  const added = [];
+  let warned = '';
+  for (const file of picked) {
+    if (!isVideoUpload(file)) {
+      warned = `${file.name}: 동영상 파일(MP4·WEBM·MOV)만 올릴 수 있습니다.`;
+      continue;
+    }
+    if (file.size > VIDEO_MAX_BYTES) {
+      warned = `${file.name}: 동영상이 너무 큽니다(${formatBytes(file.size)}). 파일당 최대 50MB까지 올릴 수 있습니다.`;
+      continue;
+    }
+    if (keptFileCount() >= 5) {
+      warned = '파일 첨부와 동영상은 합쳐서 글당 5개까지입니다.';
+      break;
+    }
+    const block = {
+      type: 'video',
+      key: `new:${crypto.randomUUID()}`,
+      kind: 'new',
+      file,
+      url: URL.createObjectURL(file),
+      file_name: file.name || '동영상',
+      size: file.size,
+    };
+    added.push(block);
+  }
+  if (added.length) insertImagesAtCaret(added);
+  if (warned) showToast(warned);
+  else if (added.length) showToast(`동영상 ${added.length}개를 넣었습니다. 등록하면 올라갑니다.`);
+}
 
 document.addEventListener('input', (event) => {
   const input = event.target;
