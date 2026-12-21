@@ -50,7 +50,7 @@ function mapPost(row) {
 }
 
 const LIST_EMBED =
-  'id, board_id, category_id, author_id, title, youtube_url, notice_type, view_count, created_at, author:profiles!author_id(nickname, real_name), images:post_images(id), files:post_files(id, mime_type, file_name), category:categories(name)';
+  'id, board_id, category_id, author_id, title, youtube_url, notice_type, view_count, created_at, author:profiles!author_id(nickname, real_name, role), images:post_images(id), files:post_files(id, mime_type, file_name), category:categories(name)';
 const LIST_PLAIN =
   'id, board_id, category_id, author_id, title, youtube_url, notice_type, view_count, created_at';
 const POST_EMBED =
@@ -63,7 +63,7 @@ async function hydrate(rows) {
   const categoryIds = [...new Set(rows.map((row) => row.category_id).filter(Boolean))];
   const [authors, images, categories] = await Promise.all([
     authorIds.length
-      ? sb.from('profiles').select('id, nickname, real_name').in('id', authorIds)
+      ? sb.from('profiles').select('id, nickname, real_name, role').in('id', authorIds)
       : { data: [] },
     postIds.length
       ? sb.from('post_images').select('id, post_id, storage_path, sort_order').in('post_id', postIds)
@@ -191,7 +191,7 @@ export async function fetchPost(id) {
 export async function fetchComments(postId) {
   const { data, error } = await db()
     .from('comments')
-    .select('id, post_id, author_id, body, created_at, updated_at, author:profiles!author_id(nickname, real_name)')
+    .select('id, post_id, author_id, body, created_at, updated_at, author:profiles!author_id(nickname, real_name, role)')
     .eq('post_id', postId)
     .order('created_at', { ascending: true });
   if (error) throw error;

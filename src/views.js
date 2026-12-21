@@ -12,6 +12,10 @@ import {
   formatBytes,
   formatDate,
   formatDateTime,
+  displayNickname,
+  displayRealName,
+  readAdminDisplay,
+  showsAsAdmin,
   roleLabel,
   visibilityLabel,
   youtubeEmbed,
@@ -116,7 +120,7 @@ function userBox(profile) {
     `;
   }
   return `
-    <p class="who"><strong>${esc(profile.nickname)}</strong><span>${esc(roleLabel(profile))}</span></p>
+    <p class="who"><strong>${esc(displayNickname(profile) || profile.nickname)}</strong><span>${esc(roleLabel(profile))}</span></p>
     <p class="who-name">${esc(authorLabel(profile))}</p>
     <div class="side-actions">
       <a href="#/me">내 정보</a>
@@ -193,7 +197,7 @@ export function renderApp(state) {
         <a class="mbrand" href="#/">${esc(title)}</a>
         ${
           state.profile
-            ? `<a class="mme" href="#/me">${esc(state.profile.nickname)}</a>`
+            ? `<a class="mme" href="#/me">${esc(displayNickname(state.profile) || state.profile.nickname)}</a>`
             : `<a class="mme" href="#/login">로그인</a>`
         }
       </header>
@@ -231,7 +235,7 @@ function homeView(state) {
   const actions = !state.profile
     ? `<div class="home-actions"><a class="btn" href="#/login">로그인</a><a class="btn ghost" href="#/signup">가입하기</a></div>`
     : canBrowse(state.profile)
-      ? `<p class="hello">${esc(state.profile.nickname)} 님, 어서 오세요.</p><a class="btn" href="#/boards">게시판으로</a>`
+      ? `<p class="hello">${esc(displayNickname(state.profile) || state.profile.nickname)} 님, 어서 오세요.</p><a class="btn" href="#/boards">게시판으로</a>`
       : '';
   return `
     <article class="home">
@@ -457,7 +461,7 @@ function postView(state) {
                 return `
                 <article class="comment" data-comment="${esc(comment.id)}">
                   <header>
-                    <strong>${esc(comment.author?.nickname || '알 수 없음')}</strong>
+                    <strong>${esc(displayNickname(comment.author) || '알 수 없음')}</strong>
                     <time>${formatDateTime(comment.created_at)}</time>
                   </header>
                   <div class="body">${esc(comment.body)}</div>
@@ -632,7 +636,7 @@ function accountView(state) {
     <h1>내 정보</h1>
     <dl class="facts">
       <div><dt>아이디</dt><dd>${esc(emailToLoginId(profile.login_id || profile.email || ''))}</dd></div>
-      <div><dt>이름</dt><dd>${esc(profile.real_name)}</dd></div>
+      <div><dt>이름</dt><dd>${esc(displayRealName(profile))}</dd></div>
       <div><dt>상태</dt><dd>${esc(roleLabel(profile))}</dd></div>
     </dl>
     <p class="hint">로그인 아이디와 이름은 바꿀 수 없습니다.</p>
@@ -697,7 +701,7 @@ function memberCard(member, selfId) {
   return `
     <article class="mcard">
       <div>
-        <strong>${esc(member.nickname)}(${esc(member.real_name)})</strong>
+        <strong>${esc(showsAsAdmin(member) ? authorLabel(member) : `${member.nickname}(${member.real_name})`)}</strong>
         <span class="badge ${member.role === 'pending' ? '' : member.role === 'admin' ? 'brass' : 'quiet'}">${esc(roleLabel(member, { role: 'admin' }))}</span>
         <p class="meta">${esc(login)} · ${formatDate(member.created_at)}</p>
       </div>
@@ -884,6 +888,23 @@ function themeForm(settings) {
   `;
 }
 
+function adminDisplayForm(settings) {
+  const opt = readAdminDisplay(settings?.theme);
+  return `
+    <section class="panel admin-display-panel">
+      <h2>관리자 표시 이름</h2>
+      <p class="hint">켜면 관리자가 쓴 글·댓글의 작성자와 관리자 본인의 닉네임·이름이 모든 회원에게 <strong>${esc(opt.name)}</strong>(으)로 보입니다. 저장된 닉네임·이름은 바뀌지 않고, 끄면 원래 닉네임·이름이 다시 보입니다.</p>
+      <form data-form="admin-display">
+        <label class="check-row"><input type="checkbox" name="adminAsAdmin" ${opt.enabled ? 'checked' : ''}> 관리자로 표시</label>
+        <label>표시 이름
+          <input name="adminDisplayName" maxlength="20" value="${esc(opt.name)}" placeholder="관리자">
+        </label>
+        <div class="row-actions"><button class="btn" type="submit">표시 설정 저장</button></div>
+      </form>
+    </section>
+  `;
+}
+
 function adminDoor(state) {
   const settings = state.settings || {};
   const src = settings.hero_image_path ? state.heroSrc || '/default-hero.svg' : '/default-hero.svg';
@@ -903,6 +924,7 @@ function adminDoor(state) {
       <button class="btn" type="submit">대문 저장</button>
     </form>
     ${themeForm(settings)}
+    ${adminDisplayForm(settings)}
   `;
 }
 

@@ -12,6 +12,7 @@ import {
   humanError,
   loginIdToEmail,
   parseRoute,
+  setAdminDisplay,
 } from './util.js';
 import { compressImage } from './image.js';
 import { renderApp } from './views.js';
@@ -270,6 +271,7 @@ async function refreshShell() {
   if (!state.configured || state.preview) return;
   state.settings = await api.fetchSettings().catch(() => state.settings);
   applyTheme(state.settings?.theme);
+  setAdminDisplay(state.settings?.theme);
   applyBgImages(state.settings?.theme);
   state.heroSrc = api.heroUrl(state.settings?.hero_image_path);
   if (state.profile) {
@@ -813,6 +815,19 @@ async function handleSubmit(form) {
       await saveTheme(readThemeForm(form), '색을 저장했습니다.');
       return;
     }
+    if (kind === 'admin-display') {
+      if (state.profile?.role !== 'admin') throw new Error('관리자만 바꿀 수 있습니다.');
+      const theme = { ...(state.settings?.theme && typeof state.settings.theme === 'object' ? state.settings.theme : {}) };
+      theme.adminAsAdmin = Boolean(form.elements.adminAsAdmin?.checked);
+      const name = String(data.get('adminDisplayName') || '').trim().slice(0, 20);
+      theme.adminDisplayName = name || '관리자';
+      await api.saveSettings({ theme });
+      state.settings = { ...(state.settings || {}), theme };
+      setAdminDisplay(theme);
+      await renderRoute();
+      showToast(theme.adminAsAdmin ? `표시 설정을 저장했습니다. 관리자는 '${theme.adminDisplayName}'(으)로 보입니다.` : '표시 설정을 저장했습니다. 원래 닉네임·이름으로 보입니다.');
+      return;
+    }
   } catch (error) {
     console.error(error);
     showToast(humanError(error));
@@ -830,13 +845,22 @@ function themeError(error) {
   return humanError(error);
 }
 
+function pickAdminDisplay(theme) {
+  const out = {};
+  if (!theme || typeof theme !== 'object') return out;
+  if (typeof theme.adminAsAdmin === 'boolean') out.adminAsAdmin = theme.adminAsAdmin;
+  if (typeof theme.adminDisplayName === 'string') out.adminDisplayName = theme.adminDisplayName;
+  return out;
+}
+
 async function saveTheme(theme, message) {
   const clean = {};
   for (const field of THEME_FIELDS) {
     if (isHexColor(theme?.[field.key])) clean[field.key] = theme[field.key].toLowerCase();
   }
-  // 색을 저장하거나 기본값으로 돌려도 배경 이미지는 그대로 둡니다.
+  // 색을 저장하거나 기본값으로 돌려도 배경 이미지와 관리자 표시 설정은 그대로 둡니다.
   Object.assign(clean, pickBgImages(state.settings?.theme));
+  Object.assign(clean, pickAdminDisplay(state.settings?.theme));
   await saveThemeObject(clean, message);
 }
 
@@ -846,6 +870,7 @@ async function saveThemeObject(clean, message) {
   } catch (error) {
     console.error(error);
     applyTheme(state.settings?.theme);
+  setAdminDisplay(state.settings?.theme);
     applyBgImages(state.settings?.theme);
     showToast(themeError(error));
     return;
@@ -1316,6 +1341,7 @@ async function boot() {
   try {
     state.settings = await api.fetchSettings();
     applyTheme(state.settings?.theme);
+  setAdminDisplay(state.settings?.theme);
     applyBgImages(state.settings?.theme);
     state.heroSrc = api.heroUrl(state.settings?.hero_image_path);
   } catch (error) {

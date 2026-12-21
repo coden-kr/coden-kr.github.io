@@ -97,7 +97,40 @@ export function formatBytes(value) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+// 관리자 표시 이름. site_settings.theme 안의 adminAsAdmin / adminDisplayName 값으로 정합니다.
+// 저장된 닉네임·이름은 바꾸지 않고 화면에 보일 때만 바꿉니다. 설정이 없으면 기본값(켜짐, '관리자').
+let adminDisplay = { enabled: true, name: '관리자' };
+
+export function readAdminDisplay(theme) {
+  const t = theme && typeof theme === 'object' && !Array.isArray(theme) ? theme : {};
+  const name = typeof t.adminDisplayName === 'string' ? t.adminDisplayName.trim().slice(0, 20) : '';
+  return { enabled: t.adminAsAdmin !== false, name: name || '관리자' };
+}
+
+export function setAdminDisplay(theme) {
+  adminDisplay = readAdminDisplay(theme);
+}
+
+export function showsAsAdmin(person) {
+  return Boolean(adminDisplay.enabled && person && person.role === 'admin');
+}
+
+// 닉네임만 보이는 자리(댓글 작성자, 머리글 등)
+export function displayNickname(person) {
+  if (!person) return '';
+  if (showsAsAdmin(person)) return adminDisplay.name;
+  return person.nickname || '';
+}
+
+// 이름만 보이는 자리
+export function displayRealName(person) {
+  if (!person) return '';
+  if (showsAsAdmin(person)) return adminDisplay.name;
+  return person.real_name || '';
+}
+
 export function authorLabel(author) {
+  if (showsAsAdmin(author)) return adminDisplay.name;
   if (!author?.nickname) return '알 수 없음';
   return `${author.nickname}(${author.real_name || ''})`;
 }
